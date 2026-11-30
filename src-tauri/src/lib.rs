@@ -18,6 +18,7 @@ pub fn run() {
             projects::save_project,
             projects::delete_project,
             projects::write_exported_html,
+            projects::read_text_file,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

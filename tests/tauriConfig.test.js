@@ -15,6 +15,14 @@ test('desktop bundles include Mac app/dmg and Windows NSIS, with ad-hoc Mac sign
   assert.equal(conf.bundle.macOS.signingIdentity, '-')
 })
 
+test('desktop shell can write exported files and read picked files', () => {
+  const lib = readFileSync(new URL('../src-tauri/src/lib.rs', import.meta.url), 'utf8')
+  const projects = readFileSync(new URL('../src-tauri/src/projects.rs', import.meta.url), 'utf8')
+  assert.match(projects, /pub fn write_exported_html/)
+  assert.match(projects, /pub fn read_text_file/)
+  assert.match(lib, /projects::read_text_file/)
+})
+
 test('GitHub Actions builds macOS and Windows desktop packages', () => {
   const yml = readFileSync(new URL('../.github/workflows/desktop.yml', import.meta.url), 'utf8')
   assert.match(yml, /macos-latest/)

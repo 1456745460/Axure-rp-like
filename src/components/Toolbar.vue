@@ -19,10 +19,31 @@
     <div class="right">
       <el-button size="small" :disabled="!store.canUndo" title="撤销（Ctrl/Command+Z）" @click="store.undo()">后退</el-button>
       <el-button size="small" :disabled="!store.canRedo" title="重做（Ctrl/Command+Shift+Z）" @click="store.redo()">前进</el-button>
-      <el-button size="small" @click="openProjectDialog">打开</el-button>
+      <el-dropdown trigger="click" @command="onOpenCommand">
+        <el-button size="small">
+          打开<el-icon class="el-icon--right"><ArrowDown /></el-icon>
+        </el-button>
+        <template #dropdown>
+          <el-dropdown-menu>
+            <el-dropdown-item command="saved">已保存项目…</el-dropdown-item>
+            <el-dropdown-item command="json" divided>打开 JSON 文件…</el-dropdown-item>
+            <el-dropdown-item command="html">打开 HTML 文件…</el-dropdown-item>
+          </el-dropdown-menu>
+        </template>
+      </el-dropdown>
       <el-button size="small" type="primary" :loading="saving" @click="save">保存</el-button>
       <el-button size="small" @click="preview">预览</el-button>
-      <el-button size="small" type="success" @click="exportHtml">导出 HTML</el-button>
+      <el-dropdown trigger="click" @command="onExportCommand">
+        <el-button size="small" type="success">
+          导出<el-icon class="el-icon--right"><ArrowDown /></el-icon>
+        </el-button>
+        <template #dropdown>
+          <el-dropdown-menu>
+            <el-dropdown-item command="json">导出 JSON</el-dropdown-item>
+            <el-dropdown-item command="html">导出 HTML</el-dropdown-item>
+          </el-dropdown-menu>
+        </template>
+      </el-dropdown>
       <el-button size="small" @click="confirmNew">新建</el-button>
     </div>
 
@@ -54,10 +75,11 @@ import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useProjectStore } from '@/stores/project'
 import { createAutoSaver } from '@/utils/autoSave'
-import { buildExportHtml, downloadHtml } from '@/utils/exportHtml'
+import { buildExportHtml, downloadHtml, downloadJson } from '@/utils/exportHtml'
 import { DRAFT_KEY } from '@/utils/livePreview'
+import { formatProjectJson, parseProjectDocument } from '@/utils/projectFile'
 import { deleteProject, getProject, listProjects, saveProject } from '@/utils/projectApi'
-import { exportHtmlToFile, isTauri, openPreviewWindow } from '@/utils/desktop'
+import { exportHtmlToFile, exportJsonToFile, isTauri, openPreviewWindow, pickTextFile } from '@/utils/desktop'
 
 const store = useProjectStore()
 const projectName = ref(store.name)
@@ -173,11 +195,31 @@ async function preview() {
   if (!opened) ElMessage.warning(isTauri() ? '无法打开预览窗口' : '请允许浏览器打开预览标签页')
 }
 
-async function exportHtml() {
+function onOpenCommand(command) {
+  if (command === 'saved') return openProjectDialog()
+  if (command === 'json' || command === 'html') return openFromFile(command)
+}
+
+function onExportCommand(command) {
+  if (command === 'json' || command === 'html') return exportProject(command)
+}
+
+async function exportProject(kind) {
   store.setName(projectName.value)
-  const html = buildExportHtml(store.toJSON())
   const safe = (store.name || 'prototype').replace(/[\\/:*?"<>|]/g, '_')
   try {
+    if (kind === 'json') {
+      const json = formatProjectJson(store.toJSON())
+      if (isTauri()) {
+        const saved = await exportJsonToFile(`${safe}.json`, json)
+        if (saved) ElMessage.success('已导出 JSON')
+        return
+      }
+      downloadJson(`${safe}.json`, json)
+      ElMessage.success('已导出 JSON')
+      return
+    }
+    const html = buildExportHtml(store.toJSON())
     if (isTauri()) {
       const saved = await exportHtmlToFile(`${safe}.html`, html)
       if (saved) ElMessage.success('已导出 HTML')
@@ -187,6 +229,26 @@ async function exportHtml() {
     ElMessage.success('已导出 HTML')
   } catch (error) {
     ElMessage.error(error.message || '导出失败')
+  }
+}
+
+async function openFromFile(kind) {
+  const filters = kind === 'html'
+    ? { name: 'HTML', extensions: ['html', 'htm'], title: '打开 HTML 文件' }
+    : { name: 'JSON', extensions: ['json'], title: '打开 JSON 文件' }
+  try {
+    const text = await pickTextFile(filters)
+    if (text == null) return
+    const project = parseProjectDocument(text, kind)
+    await saver.flush()
+    store.loadProject(project)
+    pending = true
+    persistDraft()
+    projectName.value = store.name
+    saver.request()
+    ElMessage.success('已打开文件')
+  } catch (error) {
+    ElMessage.error(error.message || '打开失败')
   }
 }
 
@@ -278,6 +340,7 @@ function formatTime(iso) {
   gap: 10px;
 }
 .right { flex-wrap: wrap; }
+.right :deep(.el-dropdown) { line-height: 1; }
 .left {
   min-width: 200px;
 }

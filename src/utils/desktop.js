@@ -37,13 +37,66 @@ export async function openPreviewWindow(href) {
   })
 }
 
-export async function exportHtmlToFile(filename, html) {
+export async function exportTextToFile(filename, contents, { name, extensions } = { name: 'File', extensions: ['txt'] }) {
   const { save } = await import('@tauri-apps/plugin-dialog')
   const path = await save({
     defaultPath: filename,
-    filters: [{ name: 'HTML', extensions: ['html'] }]
+    filters: [{ name, extensions }]
   })
   if (!path) return false
-  await invokeCommand('write_exported_html', { path, contents: html })
+  await invokeCommand('write_exported_html', { path, contents })
   return true
+}
+
+export async function exportHtmlToFile(filename, html) {
+  return exportTextToFile(filename, html, { name: 'HTML', extensions: ['html'] })
+}
+
+export async function exportJsonToFile(filename, json) {
+  return exportTextToFile(filename, json, { name: 'JSON', extensions: ['json'] })
+}
+
+export async function pickTextFile({ name, extensions, title } = {}) {
+  if (isTauri()) {
+    const { open } = await import('@tauri-apps/plugin-dialog')
+    const selected = await open({
+      title,
+      multiple: false,
+      filters: name && extensions ? [{ name, extensions }] : undefined
+    })
+    if (!selected) return null
+    const path = Array.isArray(selected) ? selected[0] : selected
+    if (!path) return null
+    return invokeCommand('read_text_file', { path })
+  }
+  return pickBrowserTextFile(extensions)
+}
+
+function pickBrowserTextFile(extensions) {
+  return new Promise((resolve, reject) => {
+    const input = document.createElement('input')
+    input.type = 'file'
+    input.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;opacity:0'
+    if (extensions?.length) input.accept = extensions.map((ext) => `.${ext}`).join(',')
+    const cleanup = () => input.remove()
+    input.addEventListener('change', async () => {
+      const file = input.files?.[0]
+      cleanup()
+      if (!file) {
+        resolve(null)
+        return
+      }
+      try {
+        resolve(await file.text())
+      } catch (error) {
+        reject(error)
+      }
+    })
+    input.addEventListener('cancel', () => {
+      cleanup()
+      resolve(null)
+    })
+    document.body.appendChild(input)
+    input.click()
+  })
 }

@@ -17,7 +17,8 @@
 - **目录与面板**：页面/文件夹拖拽排序和移动，页面目录、组件库、属性面板均可折叠
 - **预览**：无需保存或导出，即可在新标签页查看所有页面；跟随当前编辑器的画布修改自动更新，刷新浏览器也会读取最新本地草稿
 - **保存**：每次操作结束后 500ms 自动保存到 Express + SQLite（sql.js / WASM）；本地草稿可恢复，失败后保留内容供重试，仍可手动保存
-- **导出**：单文件 HTML，多页时左侧为可折叠目录菜单树，预览页同样支持收起菜单，可离线打开
+- **打开**：已保存项目，或从磁盘打开 JSON / 本工具导出的 HTML（打开后作为新项目自动入库）
+- **导出**：项目 JSON（与 CLI 文档同形），或单文件 HTML（内嵌项目数据，可再打开）；多页时左侧为可折叠目录菜单树，预览页同样支持收起菜单，可离线打开
 
 ## 启动
 
@@ -48,7 +49,7 @@ bash scripts/install-macos-app.sh   # 构建并安装到 /Applications/Axure RP 
 ```
 
 双击应用打开原生编辑器窗口。项目保存在 `~/Library/Application Support/com.prototype.axure-rp-like/`。
-预览在应用内新窗口打开；导出 HTML 会弹出保存对话框。
+预览在应用内新窗口打开；打开 JSON/HTML、导出 JSON/HTML 会弹出系统对话框。
 浏览器开发仍用 `npm run dev`，数据在仓库 `data/prototype.db`，与 Mac 应用数据互不混用。
 
 ## 使用提示
@@ -61,7 +62,21 @@ bash scripts/install-macos-app.sh   # 构建并安装到 /Applications/Axure RP 
 6. 在空白画布按住鼠标拖出选框，或 `Shift/Ctrl/Cmd + 单击` 多选；`Ctrl/Cmd + A` 全选当前页。`Ctrl/Cmd + C/X/V` 复制/剪切/粘贴所选控件或粘贴外部图片；粘贴组的中心位于最近的画布鼠标位置（边缘自动限制）；`Ctrl/Cmd + D` 快速复制，`Ctrl/Cmd + S` 保存
 7. `Ctrl/Cmd + Z` 撤销，`Ctrl/Cmd + Shift + Z` 或 `Ctrl + Y` 重做；拖动/缩放/目录拖拽各作为一步，最多保留 60 步；打开或新建项目会清空历史
 8. `Ctrl/Cmd + B/I/U` 切换选中控件的加粗、倾斜、下划线；输入框内保留浏览器原生文字编辑快捷键
-9. 顶部显示自动保存状态，失败时可点「保存」重试；「预览」在浏览器中打开新标签页，在 Mac 应用中打开新窗口；「导出 HTML」下载（应用内为保存对话框）可离线预览的原型
+9. 顶部显示自动保存状态，失败时可点「保存」重试；「预览」在浏览器中打开新标签页，在 Mac 应用中打开新窗口；「打开」可选已保存项目或 JSON/HTML 文件；「导出」可选 JSON 或 HTML（应用内为保存对话框）
+
+## Agent CLI
+
+不打开编辑器也能建页、放控件、导出 HTML。项目是独立 JSON，不写入两套 SQLite。
+
+```bash
+cd agent-harness
+pip install -e .
+cli-anything-prototype-design --json project new -o login.json --name 登录稿
+cli-anything-prototype-design --json --project login.json widget add button --set text=保存
+cli-anything-prototype-design --json --project login.json export html login.html
+```
+
+需要本机 Node。详见 `agent-harness/cli_anything/prototype_design/README.md`。
 
 ## 验证
 
@@ -72,3 +87,6 @@ npm run tauri:build
 ```
 
 升级 `@element-plus/icons-vue` 后，运行 `npm run generate:icons` 更新用于图标选择和离线导出的 SVG 资源。
+
+发版
+git push origin main && git push origin v1.0.1

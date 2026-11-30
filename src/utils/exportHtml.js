@@ -1,6 +1,7 @@
 import { paginationState, tableColumnWidths } from './editor.js'
 import { arrowGeometry } from './arrow.js'
 import { renderIconSvg, resolveIconName } from './icons.js'
+import { PROJECT_SCRIPT_ID, stringifyProjectDocument } from './projectFile.js'
 
 export function renderArrowSvg(widget) {
   const { start, shaftEnd, strokeWidth, headPoints } = arrowGeometry(widget)
@@ -268,6 +269,7 @@ export function buildExportHtml(project) {
       else if (panels[0]) show(panels[0].getAttribute('data-page-id'));
     })();
   </script>
+  <script type="application/json" id="${PROJECT_SCRIPT_ID}">${stringifyProjectDocument(project)}</script>
 </body>
 </html>`
 }
@@ -331,14 +333,22 @@ function escapeAttr(str) {
   return escapeHtml(str).replace(/'/g, '&#39;')
 }
 
-export function downloadHtml(filename, html) {
-  const blob = new Blob([html], { type: 'text/html;charset=utf-8' })
+export function downloadText(filename, contents, mime = 'text/plain;charset=utf-8') {
+  const blob = new Blob([contents], { type: mime })
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url
-  a.download = filename || 'prototype-export.html'
+  a.download = filename || 'download.txt'
   document.body.appendChild(a)
   a.click()
   document.body.removeChild(a)
   URL.revokeObjectURL(url)
+}
+
+export function downloadHtml(filename, html) {
+  downloadText(filename || 'prototype-export.html', html, 'text/html;charset=utf-8')
+}
+
+export function downloadJson(filename, json) {
+  downloadText(filename || 'prototype-export.json', json, 'application/json;charset=utf-8')
 }

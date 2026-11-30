@@ -1,0 +1,219 @@
+"""Undo stacks live beside the CLI, never in the project JSON."""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import os
+from pathlib import Path
+from typing import Any, Callable, TypeVar
+
+from cli_anything.prototype_design.core.project import (
+    DOCUMENT_KEYS,
+    DocumentError,
+    load_project,
+    save_project,
+    validate_project,
+)
+
+MAX_HISTORY = 60
+T = TypeVar("T")
+
+
+def session_root() -> Path:
+    override = os.environ.get("CLI_ANYTHING_SESSION_DIR", "").strip()
+    if override:
+        return Path(override).expanduser()
+    return Path.home() / ".cli-anything" / "prototype-design" / "sessions"
+
+
+def session_file_for(project_path: str) -> Path:
+    digest = hashlib.sha256(os.path.abspath(project_path).encode("utf-8")).hexdigest()[:16]
+    return session_root() / f"{digest}.json"
+
+
+def _locked_save_json(path, data, **dump_kwargs) -> None:
+    """Atomically write JSON with exclusive file locking."""
+    directory = os.path.dirname(os.path.abspath(path))
+    if directory:
+        os.makedirs(directory, exist_ok=True)
+    try:
+        f = open(path, "r+")
+    except FileNotFoundError:
+        f = open(path, "w")
+    with f:
+        locked = False
+        try:
+            import fcntl
+
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+            locked = True
+        except (ImportError, OSError):
+            pass
+        try:
+            f.seek(0)
+            f.truncate()
+            json.dump(data, f, **dump_kwargs)
+            f.flush()
+        finally:
+            if locked:
+                fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+
+
+class Session:
+    def __init__(self) -> None:
+        self.project: dict[str, Any] | None = None
+        self.project_path: str | None = None
+        self._past: list[dict[str, Any]] = []
+        self._future: list[dict[str, Any]] = []
+        self._modified = False
+
+    def has_project(self) -> bool:
+        return self.project is not None
+
+    def require_project(self) -> dict[str, Any]:
+        if self.project is None:
+            raise DocumentError("没有打开的项目。用 --project 指定文件，或先执行 project new / project open")
+        return self.project
+
+    def snapshot(self) -> dict[str, Any]:
+        project = self.require_project()
+        return copy.deepcopy({key: project[key] for key in DOCUMENT_KEYS})
+
+    def set_project(self, project: dict[str, Any], path: str, *, reset_history: bool = False) -> None:
+        self.project = validate_project(project, path)
+        self.project_path = os.path.abspath(path)
+        self._modified = False
+        if reset_history:
+            self._past = []
+            self._future = []
+        else:
+            self._load_history()
+
+    def open_path(self, path: str) -> dict[str, Any]:
+        project = load_project(path)
+        self.set_project(project, path)
+        return project
+
+    def mutate(self, fn: Callable[[dict[str, Any]], T]) -> T:
+        project = self.require_project()
+        before = self.snapshot()
+        result = fn(project)
+        self.project = validate_project(project, self.project_path or "<memory>")
+        if before != self.snapshot():
+            self._past.append(before)
+            if len(self._past) > MAX_HISTORY:
+                self._past.pop(0)
+            self._future = []
+            self._modified = True
+        return result
+
+    def undo(self) -> dict[str, Any]:
+        self.require_project()
+        if not self._past:
+            raise DocumentError("没有可撤销的操作")
+        self._future.append(self.snapshot())
+        self.project = self._past.pop()
+        self._modified = True
+        return {"canUndo": bool(self._past), "canRedo": True}
+
+    def redo(self) -> dict[str, Any]:
+        self.require_project()
+        if not self._future:
+            raise DocumentError("没有可重做的操作")
+        self._past.append(self.snapshot())
+        if len(self._past) > MAX_HISTORY:
+            self._past.pop(0)
+        self.project = self._future.pop()
+        self._modified = True
+        return {"canUndo": True, "canRedo": bool(self._future)}
+
+    def save_session(self) -> str:
+        if not self.project_path:
+            raise DocumentError("没有项目路径可保存")
+        save_project(self.project_path, self.require_project(), overwrite=True)
+        self._save_history()
+        self._modified = False
+        return self.project_path
+
+    def status(self) -> dict[str, Any]:
+        if not self.has_project():
+            return {
+                "open": False,
+                "projectPath": None,
+                "modified": False,
+                "canUndo": False,
+                "canRedo": False,
+            }
+        from cli_anything.prototype_design.core.project import project_info
+
+        info = project_info(self.project)
+        return {
+            "open": True,
+            "projectPath": self.project_path,
+            "modified": self._modified,
+            "canUndo": bool(self._past),
+            "canRedo": bool(self._future),
+            **info,
+        }
+
+    def _load_history(self) -> None:
+        self._past = []
+        self._future = []
+        if not self.project_path:
+            return
+        path = session_file_for(self.project_path)
+        if not path.is_file():
+            return
+        try:
+            with open(path, encoding="utf-8") as handle:
+                data = json.load(handle)
+        except (OSError, json.JSONDecodeError):
+            return
+        if not isinstance(data, dict):
+            return
+        self._past = [item for item in data.get("past") or [] if isinstance(item, dict)][-MAX_HISTORY:]
+        self._future = [item for item in data.get("future") or [] if isinstance(item, dict)]
+
+    def _save_history(self) -> None:
+        if not self.project_path:
+            return
+        path = session_file_for(self.project_path)
+        _locked_save_json(
+            str(path),
+            {
+                "projectPath": self.project_path,
+                "past": self._past,
+                "future": self._future,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+
+
+_SESSION: Session | None = None
+_repl_mode = False
+
+
+def get_session() -> Session:
+    global _SESSION
+    if _SESSION is None:
+        _SESSION = Session()
+    return _SESSION
+
+
+def reset_session() -> Session:
+    global _SESSION, _repl_mode
+    _SESSION = Session()
+    _repl_mode = False
+    return _SESSION
+
+
+def set_repl_mode(value: bool) -> None:
+    global _repl_mode
+    _repl_mode = value
+
+
+def in_repl() -> bool:
+    return _repl_mode

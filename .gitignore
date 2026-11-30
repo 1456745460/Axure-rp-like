@@ -6,3 +6,6 @@ data/
 .vite/
 src-tauri/target/
 src-tauri/gen/
+__pycache__/
+.pytest_cache/
+*.egg-info/
