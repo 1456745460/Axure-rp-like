@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Any, Callable, Sequence
 
 from cli_anything.prototype_design.core.actions import parse_action
-from cli_anything.prototype_design.core.project import DocumentError, current_page, find_page
+from cli_anything.prototype_design.core.project import DocumentError, require_page
 from cli_anything.prototype_design.core.widgets import (
     add_widget,
     clear_widget,
@@ -22,6 +22,8 @@ from cli_anything.prototype_design.core.widgets import (
 )
 
 BATCH_OPS = ("add", "upsert", "set", "move", "resize", "remove", "clear", "order")
+# 单条 op 可以用这些键指定目标页（默认用 --page / 当前页）。
+PAGE_KEYS = ("page", "pageId", "page_id")
 
 
 def apply_batch(
@@ -40,6 +42,9 @@ def apply_batch(
     prefixes but that this batch neither added nor upserted — the "I replaced 8
     texts with one table, drop the leftovers" case. ``quiet`` trims each result to
     ``{index, op, id, ok}`` so a 47-op run does not dump 40KB of props.
+
+    A single op may carry ``page`` (page id or name) to target another page than
+    ``--page``, so a 6-page build is one process instead of six.
     """
     if not isinstance(ops, list):
         raise DocumentError("批量操作必须是数组")
@@ -57,9 +62,18 @@ def apply_batch(
             result = _apply_one(project, op, kind, defaults_for, page_id, warnings)
         except DocumentError as exc:
             failed += 1
-            results.append(_failure(index, kind, op, exc, quiet))
+            results.append(_failure(index, kind, op, exc))
             if not continue_on_error:
-                raise DocumentError(f"ops[{index}]（{kind}）失败：{exc}") from exc
+                raise DocumentError(f"{_op_ref(index, kind, op)}失败：{exc}") from exc
+            continue
+        except Exception as exc:  # noqa: BLE001 - 任何异常都不能漏成 Python 栈
+            # 参数类型错误（例如 height 传了字符串）以前会直接抛出 ValueError，
+            # 既没有 ops[i] 索引也不是 {"ok": false}，脚本根本定位不到哪一条写错。
+            wrapped = DocumentError(f"{type(exc).__name__}: {exc}")
+            failed += 1
+            results.append(_failure(index, kind, op, wrapped))
+            if not continue_on_error:
+                raise DocumentError(f"{_op_ref(index, kind, op)}失败：{wrapped}") from exc
             continue
         if kind in {"add", "upsert"} and isinstance(result, dict) and result.get("id"):
             touched.add(str(result["id"]))
@@ -81,15 +95,30 @@ def _success(index: int, kind: str, op: dict[str, Any], result: Any, quiet: bool
     return {"index": index, "op": kind, "id": op.get("id") or widget_id, "ok": True}
 
 
-def _failure(index: int, kind: str, op: dict[str, Any], exc: DocumentError, quiet: bool) -> dict[str, Any]:
-    entry: dict[str, Any] = {"index": index, "op": kind}
-    if quiet:
-        entry["id"] = op.get("id")
+def _op_ref(index: int, kind: str, op: dict[str, Any]) -> str:
+    """``ops[3]（upsert tbl_x）`` — the pointer an agent needs to fix the op."""
+    widget_id = str(op.get("id") or "").strip()
+    label = f"{kind} {widget_id}" if widget_id else kind
+    return f"ops[{index}]（{label}）"
+
+
+def _op_page(op: dict[str, Any]) -> str | None:
+    for key in PAGE_KEYS:
+        value = op.get(key)
+        if value not in (None, ""):
+            return str(value)
+    return None
+
+
+def _failure(index: int, kind: str, op: dict[str, Any], exc: DocumentError) -> dict[str, Any]:
+    entry: dict[str, Any] = {"index": index, "op": kind, "id": op.get("id")}
     entry.update({"ok": False, "error": str(exc)})
     return entry
 
 
 def _apply_one(project, op, kind, defaults_for, page_id, warnings) -> dict[str, Any]:
+    # 单条 op 可以自带 page，一个批次就能写完整套 6 页。
+    page_id = _op_page(op) or page_id
     if kind in {"add", "upsert"}:
         widget_type = op.get("type")
         if not widget_type:
@@ -219,15 +248,7 @@ def _prefixes(prefixes: Sequence[str] | str) -> list[str]:
 
 
 def _target_page(project: dict[str, Any], page_id: str | None) -> dict[str, Any]:
-    if page_id:
-        page = find_page(project, page_id)
-        if not page:
-            raise DocumentError(f"页面不存在：{page_id}")
-        return page
-    page = current_page(project)
-    if not page:
-        raise DocumentError("当前没有页面")
-    return page
+    return require_page(project, page_id)
 
 
 def _require(op: dict[str, Any], key: str, kind: str) -> None:

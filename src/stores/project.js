@@ -33,6 +33,9 @@ function createDefaultProject() {
     ],
     pages: [page],
     currentPageId: page.id,
+    // 主题令牌与按类型默认样式由 CLI 写入，GUI 只负责保留（null 表示没设置）。
+    theme: null,
+    defaultStyles: null,
     selectedWidgetId: null,
     selectedWidgetIds: [],
     updatedAt: null
@@ -176,7 +179,8 @@ const projectOptions = {
   actions: {
     snapshot() {
       return clone({ name: this.name, tree: this.tree, pages: this.pages,
-        currentPageId: this.currentPageId, selectedWidgetId: this.selectedWidgetId, selectedWidgetIds: this.selectedWidgetIds })
+        currentPageId: this.currentPageId, theme: this.theme, defaultStyles: this.defaultStyles,
+        selectedWidgetId: this.selectedWidgetId, selectedWidgetIds: this.selectedWidgetIds })
     },
     remember(before) {
       if (JSON.stringify(before) === JSON.stringify(this.snapshot())) return
@@ -235,6 +239,8 @@ const projectOptions = {
           .forEach((widget, index) => { widget.zIndex = index + 1 })
       }
       this.currentPageId = data.currentPageId || this.pages[0]?.id || null
+      this.theme = data.theme || null
+      this.defaultStyles = data.defaultStyles || null
       this.clearSelection()
       this.updatedAt = data.updatedAt || null
       this.clearHistory()
@@ -248,6 +254,8 @@ const projectOptions = {
         tree: JSON.parse(JSON.stringify(this.tree)),
         pages: JSON.parse(JSON.stringify(this.pages)),
         currentPageId: this.currentPageId,
+        theme: this.theme ? JSON.parse(JSON.stringify(this.theme)) : null,
+        defaultStyles: this.defaultStyles ? JSON.parse(JSON.stringify(this.defaultStyles)) : null,
         updatedAt: this.updatedAt
       }
     },

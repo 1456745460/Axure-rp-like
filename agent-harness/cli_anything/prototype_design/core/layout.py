@@ -10,21 +10,13 @@ from __future__ import annotations
 import copy
 from typing import Any, Iterable, Sequence
 
-from cli_anything.prototype_design.core.project import DocumentError, current_page, find_page, new_id
+from cli_anything.prototype_design.core.project import DocumentError, new_id, require_page
 
 ALIGN_MODES = ("left", "center", "right", "top", "middle", "bottom")
 
 
 def _page(project: dict[str, Any], page_id: str | None) -> dict[str, Any]:
-    if page_id:
-        page = find_page(project, page_id)
-        if not page:
-            raise DocumentError(f"页面不存在：{page_id}")
-        return page
-    page = current_page(project)
-    if not page:
-        raise DocumentError("当前没有页面")
-    return page
+    return require_page(project, page_id)
 
 
 def _widgets(page: dict[str, Any], widget_ids: Sequence[str] | None) -> list[dict[str, Any]]:

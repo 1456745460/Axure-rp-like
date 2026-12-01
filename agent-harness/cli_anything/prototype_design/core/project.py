@@ -16,7 +16,8 @@ from typing import Any, Sequence
 
 DOCUMENT_KEYS = ("name", "tree", "pages", "currentPageId")
 # 可选顶层字段：缺失时不自动补，存在时原样保留（不认识的子键也不丢）。
-OPTIONAL_DOCUMENT_KEYS = ("theme",)
+# defaultStyles：按控件类型预置 style，add/upsert 时作为基线合并（免得每页重复同一条样式）。
+OPTIONAL_DOCUMENT_KEYS = ("theme", "defaultStyles")
 # 侧栏（nav_）/ 顶栏（topbar_）的 chrome 控件前缀，scaffold admin 与 sync-chrome 共享。
 CHROME_PREFIXES = ("nav_", "topbar_")
 DEFAULT_PAGE_SIZE = {"width": 1440, "height": 900}
@@ -168,6 +169,15 @@ def validate_project(data: Any, source: str = "<memory>") -> dict[str, Any]:
             if not isinstance(theme, dict):
                 raise DocumentError(f"theme 必须是键值对象：{source}")
             document["theme"] = theme
+    if "defaultStyles" in data:
+        styles = data["defaultStyles"]
+        if styles is not None:
+            if not isinstance(styles, dict):
+                raise DocumentError(f"defaultStyles 必须是 {{控件类型: style 对象}}：{source}")
+            for widget_type, style in styles.items():
+                if style is not None and not isinstance(style, dict):
+                    raise DocumentError(f"defaultStyles.{widget_type} 必须是对象：{source}")
+            document["defaultStyles"] = styles
     return document
 
 
@@ -198,6 +208,110 @@ def project_info(project: dict[str, Any]) -> dict[str, Any]:
         "currentPageName": current["name"] if current else None,
         "pages": list_pages(project),
     }
+
+
+def default_styles(project: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Per-type style baseline stored on the project (``{}`` when unset)."""
+    styles = project.get("defaultStyles")
+    if not isinstance(styles, dict):
+        return {}
+    return {
+        str(widget_type): dict(style)
+        for widget_type, style in styles.items()
+        if isinstance(style, dict) and style
+    }
+
+
+def set_default_style(
+    project: dict[str, Any],
+    widget_type: str,
+    values: dict[str, Any],
+    *,
+    replace: bool = False,
+) -> dict[str, Any]:
+    """Merge (or replace) the per-type style baseline used by ``widget add/upsert``."""
+    from cli_anything.prototype_design.core.style import prepare_style
+
+    name = str(widget_type or "").strip()
+    if not name:
+        raise DocumentError("--for 需要控件类型，例如 --for button")
+    styles = default_styles(project)
+    warnings: list[str] = []
+    prepared = prepare_style(values or {}, warnings)
+    if replace:
+        styles[name] = prepared
+    else:
+        styles.setdefault(name, {}).update(prepared)
+    if not styles[name]:
+        styles.pop(name, None)
+    _store_default_styles(project, styles)
+    return {"type": name, "style": styles.get(name, {}), "defaultStyles": styles, "warnings": warnings}
+
+
+def clear_default_style(project: dict[str, Any], widget_type: str | None = None) -> dict[str, Any]:
+    """Drop one type's baseline, or every baseline when ``widget_type`` is omitted."""
+    styles = default_styles(project)
+    removed: list[str] = []
+    if widget_type:
+        name = str(widget_type).strip()
+        if name in styles:
+            styles.pop(name)
+            removed.append(name)
+    else:
+        removed = sorted(styles)
+        styles = {}
+    _store_default_styles(project, styles)
+    return {"removed": removed, "defaultStyles": styles}
+
+
+def _store_default_styles(project: dict[str, Any], styles: dict[str, dict[str, Any]]) -> None:
+    if styles:
+        project["defaultStyles"] = styles
+    else:
+        project.pop("defaultStyles", None)
+
+
+def resolve_page_id(project: dict[str, Any], value: str, *, label: str = "页面") -> str:
+    """Accept a page id or a page name and return the id (names must be unique).
+
+    ``--page``/``--action goto:`` take ids in the docs, but typing the page name
+    is what a human does; the id is what the document stores.
+    """
+    wanted = str(value or "").strip()
+    if not wanted:
+        raise DocumentError("需要一个页面 id 或页面名称")
+    if find_page(project, wanted):
+        return wanted
+    matches = [page for page in project.get("pages") or [] if str(page.get("name") or "").strip() == wanted]
+    if not matches:
+        matches = [
+            page
+            for page in project.get("pages") or []
+            if str(page.get("name") or "").strip().lower() == wanted.lower()
+        ]
+    if len(matches) == 1:
+        return str(matches[0]["id"])
+    if len(matches) > 1:
+        ids = "、".join(str(page["id"]) for page in matches)
+        raise DocumentError(f"{label}名称不唯一：{wanted}（{ids}），请改用 page id")
+    raise DocumentError(f"{label}不存在：{wanted}。用 page list 查看页面 id 或名称")
+
+
+def require_page(project: dict[str, Any], page_id: str | None = None) -> dict[str, Any]:
+    """Resolve ``--page`` (or the current page) with an actionable error message."""
+    if page_id:
+        page = find_page(project, resolve_page_id(project, page_id))
+        if page is None:
+            # resolve_page_id 已保证存在，这里只是把“找不到”的异常路径写清楚。
+            raise DocumentError(f"页面不存在：{page_id}")
+        return page
+    page = current_page(project)
+    if not page:
+        raise DocumentError(
+            "当前没有页面：先执行 page add 新页面 NAME 建一页（或用 project new 不带 --blank 自带「首页」），"
+            "再用 --page PAGE_ID 指定已有页面。"
+        )
+    return page
 
 
 def list_pages(project: dict[str, Any]) -> list[dict[str, Any]]:
@@ -460,19 +574,38 @@ def sync_chrome(
     targets: str | Sequence[str] = "all",
     *,
     page_ids: Sequence[str] | str | None = None,
+    prefixes: Sequence[str] | str | None = None,
+    ids: Sequence[str] | str | None = None,
 ) -> dict[str, Any]:
     """Copy the source page's sidebar/topbar to other pages (a poor man's master page).
 
-    Only ``nav_``/``topbar_`` widgets travel. Each target page first drops the
-    chrome it already has, so re-running the sync is idempotent, then receives
-    copies with fresh (prefix-preserving) ids; ``goto:<source>`` is rewritten to
-    the target page itself and ``toggle`` targets inside the chrome are remapped.
+    By default only ``nav_``/``topbar_`` widgets travel; ``prefixes`` adds custom
+    prefixes (``--prefix nav_,topbar_,custom_``) and ``ids`` names widgets
+    explicitly, so a hand-built sidebar made of ``html`` widgets can be synced
+    too. Each target page first drops the chrome it already has, so re-running the
+    sync is idempotent, then receives copies with fresh (prefix-preserving) ids;
+    ``goto:<source>`` is rewritten to the target page itself and ``toggle``
+    targets inside the chrome are remapped.
     """
     source = find_page(project, source_page_id)
     if not source:
         raise DocumentError(f"页面不存在：{source_page_id}")
+    wanted_prefixes = chrome_prefixes(prefixes)
+    wanted_ids = _split_ids(ids)
     targets_ids = _sync_target_ids(project, source_page_id, targets, page_ids)
-    chrome = [widget for widget in source.get("widgets") or [] if _is_chrome(widget)]
+    # --id 是精确的源控件选择；--prefix 只是把前缀加进默认的 nav_/topbar_。
+    wanted_id_set = set(wanted_ids)
+    chrome = [
+        widget
+        for widget in source.get("widgets") or []
+        if _is_master(widget, wanted_prefixes) or str(widget.get("id")) in wanted_id_set
+    ]
+    if not chrome:
+        raise DocumentError(
+            f"源页 {source_page_id} 没有可同步的母版控件（前缀 {'、'.join(wanted_prefixes)}"
+            + (f"，或 --id {'、'.join(wanted_ids)}" if wanted_ids else "")
+            + "）。自定义侧栏用 --prefix 追加前缀，或用 --id 指定控件。"
+        )
     pages: list[dict[str, Any]] = []
     total = 0
     for target_id in targets_ids:
@@ -484,7 +617,7 @@ def sync_chrome(
         for widget in chrome:
             clone = json.loads(json.dumps(widget))
             old_id = clone.get("id")
-            clone["id"] = _chrome_id(str(old_id or "w_x"))
+            clone["id"] = _chrome_id(str(old_id or "w_x"), wanted_prefixes, wanted_ids)
             if old_id:
                 id_map[str(old_id)] = clone["id"]
             copies.append(clone)
@@ -500,7 +633,7 @@ def sync_chrome(
         slot: int | None = None
         removed = 0
         for widget in page.get("widgets") or []:
-            if _is_chrome(widget):
+            if _is_master(widget, wanted_prefixes, wanted_ids):
                 removed += 1
                 if slot is None:
                     slot = len(kept)
@@ -510,7 +643,22 @@ def sync_chrome(
         page["widgets"] = kept[:insert_at] + copies + kept[insert_at:]
         total += len(copies)
         pages.append({"pageId": page["id"], "removed": removed, "copied": len(copies)})
-    return {"source": source_page_id, "pages": pages, "totalCopied": total}
+    return {
+        "source": source_page_id,
+        "prefixes": list(wanted_prefixes),
+        "ids": list(wanted_ids),
+        "pages": pages,
+        "totalCopied": total,
+    }
+
+
+def chrome_prefixes(prefixes: Sequence[str] | str | None = None) -> list[str]:
+    """Default ``nav_``/``topbar_`` plus any caller-supplied prefixes."""
+    wanted = list(CHROME_PREFIXES)
+    for prefix in _split_ids(prefixes):
+        if prefix not in wanted:
+            wanted.append(prefix)
+    return wanted
 
 
 def _sync_target_ids(
@@ -551,15 +699,36 @@ def _split_ids(value: str | Sequence[str] | None) -> list[str]:
     return ids
 
 
-def _is_chrome(widget: dict[str, Any]) -> bool:
+def _is_master(
+    widget: dict[str, Any],
+    prefixes: Sequence[str] | None = None,
+    ids: Sequence[str] | None = None,
+) -> bool:
+    """True for a widget this sync treats as master chrome.
+
+    Explicit ``--id`` values are used as extra prefixes on target pages so a
+    re-run removes the copies it inserted last time (``content`` →
+    ``content_<hex>``), which keeps the sync idempotent.
+    """
     widget_id = str(widget.get("id") or "")
-    return widget_id.startswith(CHROME_PREFIXES)
+    if not widget_id:
+        return False
+    wanted = list(prefixes or CHROME_PREFIXES)
+    if ids:
+        wanted.extend(str(item) for item in ids if item)
+    return widget_id.startswith(tuple(wanted))
 
 
-def _chrome_id(widget_id: str) -> str:
-    """Fresh id that keeps the nav_/topbar_ prefix so the next sync still finds it."""
-    prefix = "nav" if widget_id.startswith("nav_") else "topbar"
-    return new_id(prefix)
+def _chrome_id(widget_id: str, prefixes: Sequence[str] | None = None, ids: Sequence[str] | None = None) -> str:
+    """Fresh id that keeps the matched prefix so the next sync still finds it."""
+    candidates = list(prefixes or CHROME_PREFIXES)
+    if ids:
+        candidates.extend(str(item) for item in ids if item)
+    for prefix in candidates:
+        if prefix and widget_id.startswith(prefix):
+            fresh = new_id(prefix.rstrip("-_) \t") or "w")
+            return fresh if fresh.startswith(prefix) else f"{prefix}{fresh}"
+    return new_id("nav")
 
 
 def _clear_dangling_actions(project: dict[str, Any]) -> list[dict[str, Any]]:

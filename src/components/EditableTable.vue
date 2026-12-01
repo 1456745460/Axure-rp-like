@@ -3,14 +3,14 @@
     <table :style="{ width: widget.width + 56 + 'px' }">
       <colgroup><col v-for="(width, index) in widths" :key="index" :style="{ width: width + 'px' }" /><col style="width:56px" /></colgroup>
       <thead><tr>
-        <th v-for="(column, index) in columns" :key="index">
+        <th v-for="(column, index) in columns" :key="index" :style="headerCellStyle">
           <textarea :aria-label="`第 ${index + 1} 列表头`" :value="column" rows="1" @input="store.updateTableCell(widget.id, -1, index, $event.target.value)" @keydown.esc="blurCell" />
           <span class="column-resizer" :aria-label="`调整第 ${index + 1} 列宽度`" role="separator" aria-orientation="vertical" @mousedown.stop.prevent="startResize($event, index)" />
         </th>
-        <th class="row-actions"><button class="table-move" type="button" title="拖动表格" aria-label="拖动表格" @mousedown.stop="$emit('move', $event)">⠿</button><button v-if="!rows.length" type="button" aria-label="新增第一行" @click="store.insertTableRow(widget.id, -1)">+</button></th>
+        <th class="row-actions" style="border:0"><button class="table-move" type="button" title="拖动表格" aria-label="拖动表格" @mousedown.stop="$emit('move', $event)">⠿</button><button v-if="!rows.length" type="button" aria-label="新增第一行" @click="store.insertTableRow(widget.id, -1)">+</button></th>
       </tr></thead>
       <tbody><tr v-for="(row, rowIndex) in rows" :key="rowIndex">
-        <td v-for="(_, columnIndex) in columns" :key="columnIndex">
+        <td v-for="(_, columnIndex) in columns" :key="columnIndex" :style="bodyCellStyle(rowIndex)">
           <textarea :aria-label="`第 ${rowIndex + 1} 行第 ${columnIndex + 1} 列`" :value="cellText(row[columnIndex])" rows="1" @input="store.updateTableCell(widget.id, rowIndex, columnIndex, $event.target.value)" @keydown.esc="blurCell" />
         </td>
         <td class="row-actions"><button type="button" :aria-label="`在第 ${rowIndex + 1} 行后新增`" title="在当前行后新增" @click="store.insertTableRow(widget.id, rowIndex)">+</button><button type="button" :aria-label="`删除第 ${rowIndex + 1} 行`" title="删除当前行" @click="store.deleteTableRow(widget.id, rowIndex)">−</button></td>
@@ -23,6 +23,7 @@
 import { computed, onBeforeUnmount } from 'vue'
 import { useProjectStore } from '@/stores/project'
 import { tableColumnWidths } from '@/utils/editor'
+import { tableVariant } from '@/utils/exportHtml'
 const props = defineProps({ widget: { type: Object, required: true } })
 defineEmits(['select', 'move'])
 const store = useProjectStore()
@@ -32,6 +33,39 @@ const widths = computed(() => tableColumnWidths(props.widget))
 const textStyle = computed(() => ({ fontSize: `${props.widget.style?.fontSize || 13}px`,
   color: props.widget.style?.color, fontWeight: props.widget.style?.fontWeight,
   fontStyle: props.widget.style?.fontStyle, textDecoration: props.widget.style?.textDecoration }))
+// 画布里的表格就是编辑网格：外观（variant/斑马纹/表头底色）跟导出走同一套规则，
+// 否则选 plain 后画布仍是满格竖线，看不出设计稿最终长什么样。
+const appearance = computed(() => {
+  const p = props.widget.props || {}
+  const variant = tableVariant(p)
+  const borderColor = p.borderColor || '#e5e7eb'
+  const dividerOff = p.rowDivider === false
+  const border = (side) => {
+    if (variant === 'bordered') return `1px solid ${borderColor}`
+    if (dividerOff) return undefined
+    return side === 'bottom' ? `1px solid ${borderColor}` : undefined
+  }
+  const headerBackground = p.headerBackground === undefined
+    ? (variant === 'bordered' ? '#f9fafb' : 'transparent')
+    : (p.headerBackground || 'transparent')
+  return { variant, border, headerBackground, zebra: variant === 'zebra' }
+})
+const headerCellStyle = computed(() => ({
+  borderTop: appearance.value.border('top'),
+  borderLeft: appearance.value.border('left'),
+  borderRight: appearance.value.border('right'),
+  borderBottom: appearance.value.border('bottom'),
+  background: appearance.value.headerBackground
+}))
+function bodyCellStyle(rowIndex) {
+  return {
+    borderTop: appearance.value.border('top'),
+    borderLeft: appearance.value.border('left'),
+    borderRight: appearance.value.border('right'),
+    borderBottom: appearance.value.border('bottom'),
+    background: appearance.value.zebra && rowIndex % 2 === 1 ? '#f9fafb' : undefined
+  }
+}
 let resizing = null
 // 对象单元格（带颜色/加粗）在编辑器里只展示文本，改字会退化为纯字符串。
 function cellText(cell) { return cell && typeof cell === 'object' ? String(cell.text ?? '') : String(cell ?? '') }

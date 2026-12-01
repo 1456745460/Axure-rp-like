@@ -3,7 +3,7 @@
 <script setup>
 import { defineComponent, h, onMounted, ref, watch } from 'vue'
 import { ElInputNumber, ElSlider, ElRate, ElDatePicker, ElTimePicker, ElPagination, ElBreadcrumb, ElBreadcrumbItem, ElSteps, ElStep } from 'element-plus'
-import { renderArrowSvg, renderFeedbackHtml, fieldHint, fieldStateStyle, parseRowAction, resolveFieldState } from '@/utils/exportHtml'
+import { renderArrowSvg, renderFeedbackHtml, fieldHint, fieldStateStyle, parseRowAction, resolveFieldState, INLINE_ICON_STYLE, tableVariant } from '@/utils/exportHtml'
 import { renderIconSvg } from '@/utils/icons'
 import { styleToObject } from '@/utils/style'
 import { sanitizeHtmlContent } from '@/utils/htmlContent'
@@ -11,6 +11,7 @@ import { sanitizeHtmlContent } from '@/utils/htmlContent'
 defineProps({ widget: { type: Object, required: true } })
 
 // Shadow DOM 隔离：用户写的 <style> 只作用于容器内部，不会改到编辑器面板或别的控件。
+// 导出的场景由 props.scope 生成 data-html-scope 前缀，两边视觉一致。
 // 内容由净化后的 innerHTML 注入，跟随 props.html 重绘。
 const HtmlContent = defineComponent({
   name: 'HtmlContent',
@@ -46,6 +47,18 @@ function innerStyle(w, user) {
     userSelect: 'none',
     pointerEvents: 'none'
   }
+}
+
+// 内联图标：与导出共用 INLINE_ICON_STYLE，renderIconSvg 出的是 100% 宽高的 svg。
+function iconNode(name, extraStyle = {}) {
+  const icon = String(name || '').trim()
+  if (!icon) return null
+  return h('span', {
+    class: 'widget-inline-icon',
+    'aria-hidden': 'true',
+    style: { ...INLINE_ICON_STYLE, ...extraStyle },
+    innerHTML: renderIconSvg(icon)
+  })
 }
 
 // 表单态（state/help/error）的视觉规则全部来自 exportHtml.js，画布与导出同源。
@@ -298,10 +311,11 @@ function renderWidget(w) {
                 color: user.color || '#409eff',
                 border: '1px solid #d9ecff',
                 borderRadius: user.borderRadius || '4px',
-                fontSize: user.fontSize || '12px'
+                fontSize: user.fontSize || '12px',
+                gap: w.props?.icon ? '4px' : undefined
               }
             },
-            text || '标签'
+            w.props?.icon ? [iconNode(w.props.icon), text || '标签'] : text || '标签'
           )
       }
     case 'divider':
@@ -359,34 +373,51 @@ function renderWidget(w) {
       const rowActions = Array.isArray(w.props?.rowActions)
         ? w.props.rowActions.filter((item) => item && typeof item === 'object')
         : []
+      // 画布与导出同一套外观：variant=bordered 全描边，plain 只留行分隔线，zebra 再加斑马底。
+      const variant = tableVariant(w.props)
+      const borderColor = w.props?.borderColor || '#e5e7eb'
+      const dividerOff = w.props?.rowDivider === false
+      const cellPadding = w.props?.cellPadding === undefined || w.props?.cellPadding === null || w.props?.cellPadding === ''
+        ? '6px 8px'
+        : (typeof w.props.cellPadding === 'number' ? `${w.props.cellPadding}px` : String(w.props.cellPadding))
+      const headerBackground = w.props?.headerBackground === undefined
+        ? (variant === 'bordered' ? '#f9fafb' : 'transparent')
+        : (w.props.headerBackground || 'transparent')
+      const cellBorder = (side) => {
+        if (variant === 'bordered') return `1px solid ${borderColor}`
+        if (dividerOff) return undefined
+        return side === 'bottom' ? `1px solid ${borderColor}` : undefined
+      }
+      const rowStripe = (index) => (variant === 'zebra' && index % 2 === 1 ? '#f9fafb' : undefined)
       // 画布与导出同样在表尾追加操作列：单元格 link 显示为主色，动作按钮保持静态小字样式。
-      const canvasCell = (cell) => {
+      const canvasCell = (cell, rowIndex) => {
         const item = cell && typeof cell === 'object' ? cell : null
         return h('td', {
           style: {
-            border: '1px solid #e5e7eb',
-            padding: '6px 8px',
+            borderTop: cellBorder('top'),
+            borderLeft: cellBorder('left'),
+            borderRight: cellBorder('right'),
+            borderBottom: cellBorder('bottom'),
+            padding: cellPadding,
             textAlign: item && item.align,
             color: item && (item.color || (item.link ? '#2563eb' : undefined)),
-            background: item && item.background,
+            background: (item && item.background) || rowStripe(rowIndex),
             fontWeight: item && item.bold ? 600 : undefined
           }
         }, item ? String(item.text ?? '') : String(cell ?? ''))
       }
-      const headCells = columns.map((c) =>
-        h('th', {
-          style: {
-            border: '1px solid #e5e7eb',
-            padding: '6px 8px',
-            background: '#f9fafb',
-            textAlign: 'left'
-          }
-        }, c)
-      )
+      const headCellStyle = {
+        borderTop: cellBorder('top'),
+        borderLeft: cellBorder('left'),
+        borderRight: cellBorder('right'),
+        borderBottom: cellBorder('bottom'),
+        padding: cellPadding,
+        background: headerBackground,
+        textAlign: 'left'
+      }
+      const headCells = columns.map((c) => h('th', { style: { ...headCellStyle } }, c))
       if (rowActions.length) {
-        headCells.push(h('th', {
-          style: { border: '1px solid #e5e7eb', padding: '6px 8px', background: '#f9fafb', textAlign: 'left', whiteSpace: 'nowrap' }
-        }, w.props?.rowActionsHeader || '操作'))
+        headCells.push(h('th', { style: { ...headCellStyle, whiteSpace: 'nowrap' } }, w.props?.rowActionsHeader || '操作'))
       }
       return {
         render: () =>
@@ -399,10 +430,20 @@ function renderWidget(w) {
               h('thead', [h('tr', headCells)]),
               h(
                 'tbody',
-                rows.map((r) => {
-                  const cells = columns.map((_, index) => canvasCell(Array.isArray(r) ? r[index] : undefined))
+                rows.map((r, rowIndex) => {
+                  const cells = columns.map((_, index) => canvasCell(Array.isArray(r) ? r[index] : undefined, rowIndex))
                   if (rowActions.length) {
-                    cells.push(h('td', { style: { border: '1px solid #e5e7eb', padding: '6px 8px', whiteSpace: 'nowrap' } },
+                    cells.push(h('td', {
+                      style: {
+                        borderTop: cellBorder('top'),
+                        borderLeft: cellBorder('left'),
+                        borderRight: cellBorder('right'),
+                        borderBottom: cellBorder('bottom'),
+                        padding: cellPadding,
+                        background: rowStripe(rowIndex),
+                        whiteSpace: 'nowrap'
+                      }
+                    },
                       rowActions.map((action) => h('span', {
                         style: {
                           display: 'inline-block',

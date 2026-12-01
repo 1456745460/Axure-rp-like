@@ -7,12 +7,23 @@ import json
 from typing import Any
 
 from cli_anything.prototype_design.core.actions import action_summary, validate_action
-from cli_anything.prototype_design.core.project import DocumentError, current_page, new_id
+from cli_anything.prototype_design.core.project import (
+    DocumentError,
+    default_styles,
+    new_id,
+    require_page,
+)
 from cli_anything.prototype_design.core.style import prepare_style
-from cli_anything.prototype_design.core.validate import estimated_text_height
+from cli_anything.prototype_design.core.validate import estimated_text_height, text_box_metrics
 
 # 区分“没传 action”与“显式清除 action”。
 UNSET = object()
+
+# 可以吃 theme.controlHeight / theme.buttonHeight 作为默认高度的控件。
+CONTROL_HEIGHT_TYPES = frozenset({"input", "select", "number", "date", "time", "button"})
+BUTTON_HEIGHT_TYPES = frozenset({"button"})
+# --auto-height 支持的类型：text 走盒模型估算，html 走无头浏览器实测。
+AUTO_HEIGHT_TYPES = frozenset({"text", "html"})
 
 
 def list_widgets(project: dict[str, Any], page_id: str | None = None, brief: bool = False) -> list[dict[str, Any]]:
@@ -39,24 +50,34 @@ def add_widget(
 ) -> dict[str, Any]:
     page = _page(project, page_id)
     size = defaults.get("defaultSize") or {}
-    target_width = int(width) if width is not None else int(size.get("width") or 0)
-    target_height = int(height) if height is not None else int(size.get("height") or 0)
+    widget_type = str(defaults["type"])
+    target_width = int(_dimension(width, "width")) if width is not None else int(size.get("width") or 0)
+    if height is not None:
+        target_height = int(_dimension(height, "height"))
+    else:
+        target_height = int(size.get("height") or 0)
+        theme_height = _theme_height(project, widget_type)
+        if theme_height:
+            target_height = theme_height
     if target_width <= 0 or target_height <= 0:
-        raise DocumentError(f"控件尺寸无效：{defaults.get('type')}")
+        raise DocumentError(f"控件尺寸无效：{widget_type}")
     if widget_id and any(item.get("id") == widget_id for item in page.get("widgets") or []):
         raise DocumentError(f"控件 id 已存在：{widget_id}。需要覆盖时用 widget upsert")
     merged_style = dict(defaults.get("defaultStyle") or {})
+    merged_style.update(_project_default_style(project, widget_type))
     merged_style.update(prepare_style(style, warnings))
     merged_props = copy.deepcopy(defaults.get("defaultProps") or {})
     if props:
         merged_props.update(props)
     if auto_height:
-        target_height = _auto_height(merged_props, target_width, merged_style, target_height)
+        target_height = _auto_height(
+            widget_type, merged_props, target_width, merged_style, target_height, warnings
+        )
     left, top, clamped = _clamp_point(page, x, y, target_width, target_height, centered=centered)
     widget = {
         "id": widget_id or new_id("w"),
-        "type": defaults["type"],
-        "name": defaults.get("label") or defaults["type"],
+        "type": widget_type,
+        "name": defaults.get("label") or widget_type,
         "x": left,
         "y": top,
         "width": target_width,
@@ -113,8 +134,8 @@ def move_widget(
 ) -> dict[str, Any]:
     page = _page(project, page_id)
     widget = _require_widget(project, widget_id, page["id"])
-    target_x = round(x)
-    target_y = round(y)
+    target_x = round(_dimension(x, "x"))
+    target_y = round(_dimension(y, "y"))
     widget["x"] = max(0, min(target_x, int(page["width"]) - int(widget["width"])))
     widget["y"] = max(0, min(target_y, int(page["height"]) - int(widget["height"])))
     return _placed(widget, widget["x"] != target_x or widget["y"] != target_y)
@@ -131,8 +152,9 @@ def resize_widget(
     page = _page(project, page_id)
     widget = _require_widget(project, widget_id, page["id"])
     old_x, old_y = int(widget["x"]), int(widget["y"])
-    target_width = max(1, round(width))
-    target_height = max(1, round(height))
+    raw_width, raw_height = _dimension(width, "width"), _dimension(height, "height")
+    target_width = max(1, round(raw_width))
+    target_height = max(1, round(raw_height))
     widget["width"] = target_width
     widget["height"] = target_height
     widget["x"] = max(0, min(old_x, int(page["width"]) - int(widget["width"])))
@@ -140,7 +162,7 @@ def resize_widget(
     clamped = (
         widget["x"] != old_x
         or widget["y"] != old_y
-        or (target_width, target_height) != (round(width), round(height))
+        or (target_width, target_height) != (round(raw_width), round(raw_height))
     )
     return _placed(widget, clamped)
 
@@ -228,15 +250,16 @@ def upsert_widget(
             auto_height=auto_height,
         )
     if width is not None:
-        existing["width"] = max(1, round(width))
+        existing["width"] = max(1, round(_dimension(width, "width")))
     if height is not None:
-        existing["height"] = max(1, round(height))
+        existing["height"] = max(1, round(_dimension(height, "height")))
     prepared = prepare_style(style, warnings)
     if replace:
         existing["props"] = copy.deepcopy(defaults.get("defaultProps") or {})
         if props:
             existing["props"].update(props)
         existing["style"] = dict(defaults.get("defaultStyle") or {})
+        existing["style"].update(_project_default_style(project, str(existing.get("type") or defaults["type"])))
         existing["style"].update(prepared)
     else:
         if props:
@@ -245,13 +268,18 @@ def upsert_widget(
             existing.setdefault("style", {}).update(prepared)
     if auto_height:
         existing["height"] = _auto_height(
-            existing.get("props") or {}, int(existing["width"]), existing.get("style") or {}, int(existing["height"])
+            str(existing.get("type") or defaults["type"]),
+            existing.get("props") or {},
+            int(existing["width"]),
+            existing.get("style") or {},
+            int(existing["height"]),
+            warnings,
         )
     validated = validate_action(project, action)
     if validated:
         existing["action"] = validated
-    target_x = int(existing["x"]) if x is None else round(x)
-    target_y = int(existing["y"]) if y is None else round(y)
+    target_x = int(existing["x"]) if x is None else round(_dimension(x, "x"))
+    target_y = int(existing["y"]) if y is None else round(_dimension(y, "y"))
     existing["x"] = max(0, min(target_x, int(page["width"]) - int(existing["width"])))
     existing["y"] = max(0, min(target_y, int(page["height"]) - int(existing["height"])))
     return _placed(existing, existing["x"] != target_x or existing["y"] != target_y)
@@ -351,8 +379,8 @@ def _clamp_point(
     *,
     centered: bool = False,
 ) -> tuple[int, int, bool]:
-    raw_x = 0.0 if x is None else float(x)
-    raw_y = 0.0 if y is None else float(y)
+    raw_x = 0.0 if x is None else float(_dimension(x, "x"))
+    raw_y = 0.0 if y is None else float(_dimension(y, "y"))
     left = round(raw_x - (width / 2 if centered else 0))
     top = round(raw_y - (height / 2 if centered else 0))
     final_x = max(0, min(left, int(page["width"]) - width))
@@ -360,14 +388,87 @@ def _clamp_point(
     return final_x, final_y, (final_x != left or final_y != top)
 
 
-def _auto_height(props: dict[str, Any], width: int, style: dict[str, Any], height: int) -> int:
+def _dimension(value: Any, field: str) -> float:
+    """Numbers may arrive as ``"120"`` from JSON ops; anything else is a clear error.
+
+    Without this, a batch op with ``height: "生产 A · 10.20.31.11"`` raised a raw
+    ``ValueError`` that escaped the CLI's ``DocumentError`` contract.
+    """
+    if isinstance(value, bool) or value is None:
+        raise DocumentError(f"{field} 必须是数字，收到：{value!r}")
+    if isinstance(value, (int, float)):
+        return float(value)
+    text = str(value).strip()
+    try:
+        return float(text)
+    except ValueError as exc:
+        raise DocumentError(f"{field} 必须是数字，收到：{value!r}") from exc
+
+
+def _project_default_style(project: dict[str, Any], widget_type: str) -> dict[str, Any]:
+    """Project-level per-type style baseline (``project.defaultStyles``)."""
+    stored = default_styles(project).get(widget_type)
+    if not stored:
+        return {}
+    return prepare_style(stored)
+
+
+def _theme_height(project: dict[str, Any], widget_type: str) -> int | None:
+    """``theme.buttonHeight`` / ``theme.controlHeight`` as the default height."""
+    if widget_type not in CONTROL_HEIGHT_TYPES:
+        return None
+    theme = project.get("theme")
+    if not isinstance(theme, dict):
+        return None
+    tokens = ("buttonHeight", "controlHeight") if widget_type in BUTTON_HEIGHT_TYPES else ("controlHeight",)
+    for token in tokens:
+        raw = theme.get(token)
+        if raw in (None, ""):
+            continue
+        try:
+            value = int(round(float(str(raw).strip().removesuffix("px"))))
+        except ValueError:
+            continue
+        if value > 0:
+            return value
+    return None
+
+
+def _auto_height(
+    widget_type: str,
+    props: dict[str, Any],
+    width: int,
+    style: dict[str, Any],
+    height: int,
+    warnings: list[str] | None = None,
+) -> int:
     """Grow the box so the copy is not clipped (same formula validate uses)."""
+    if widget_type == "html":
+        fragment = props.get("html")
+        if not isinstance(fragment, str) or not fragment.strip():
+            return height
+        from cli_anything.prototype_design.utils.browser import measure_html_height
+
+        try:
+            needed = measure_html_height(fragment, max(1, int(width)), style)
+        except DocumentError as exc:
+            _warn(warnings, f"html 的 --auto-height 未生效：{exc}")
+            return height
+        return max(int(height), int(needed))
     text = props.get("text")
     if not isinstance(text, str) or not text.strip():
         return height
     font_size = float(style.get("fontSize") or 14)
-    needed = estimated_text_height(text, max(1, int(width)), font_size)
+    padding, line_height = text_box_metrics(style, font_size)
+    needed = estimated_text_height(
+        text, max(1, int(width)), font_size, padding=padding, line_height=line_height
+    )
     return max(int(height), int(needed))
+
+
+def _warn(warnings: list[str] | None, message: str) -> None:
+    if warnings is not None and message not in warnings:
+        warnings.append(message)
 
 
 def _stack(page: dict[str, Any]) -> list[str]:
@@ -378,15 +479,7 @@ def _stack(page: dict[str, Any]) -> list[str]:
 
 
 def _page(project: dict[str, Any], page_id: str | None) -> dict[str, Any]:
-    if page_id:
-        page = next((item for item in project["pages"] if item["id"] == page_id), None)
-        if not page:
-            raise DocumentError(f"页面不存在：{page_id}")
-        return page
-    page = current_page(project)
-    if not page:
-        raise DocumentError("当前没有页面")
-    return page
+    return require_page(project, page_id)
 
 
 def _require_widget(project: dict[str, Any], widget_id: str, page_id: str | None) -> dict[str, Any]:

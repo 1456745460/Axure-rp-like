@@ -71,6 +71,7 @@ import { ElMessage } from 'element-plus'
 import WidgetView from './WidgetView.vue'
 import EditableTable from './EditableTable.vue'
 import { snapPosition, editableFields, parseField, isTextInput, shouldIgnoreCanvasClipboard, shouldCommitInlineEditorOnFocusOut, widgetBounds, widgetsInRect } from '@/utils/editor'
+import { themeStyleObject } from '@/utils/exportHtml'
 import { useProjectStore } from '@/stores/project'
 import { arrowGeometry, arrowStrokeWidthAfterDrag, moveArrowEndpoint } from '@/utils/arrow'
 
@@ -170,7 +171,9 @@ const stageStyle = computed(() => {
   if (!page.value) return {}
   return {
     width: `${page.value.width}px`,
-    height: `${page.value.height}px`
+    height: `${page.value.height}px`,
+    // 主题令牌挂到画布根上：按钮/表单控件用 var(--fb-*)，画布与导出一致。
+    ...themeStyleObject(store.theme)
   }
 })
 

@@ -2,17 +2,19 @@
 
 命令地图（`--json` 结果都带 `ok` 与 `projectPath`）：
 
-* 项目/页面：`project new|open|save|info|theme|sync-chrome`、
+* 项目/页面：`project new|open|save|info|theme|styles|outline|diff|sync-chrome`、
   `page list|add|get|rename|switch|duplicate|delete|resize|clear|replace`、`tree list|add-folder|rename|move|delete`。
 * 控件：`widget list|add|find|upsert|set|clear|order|move|resize|remove|batch`；
   `list --brief` 只回几何与动作，`batch --quiet --prune PREFIX[,PREFIX]` 精简结果并清掉本批没写到的旧控件，
-  `add text --auto-height` 按文字自动撑高。
+  `add text --auto-height` 按文字自动撑高，`add html --auto-height` 用无头浏览器实测内容高度。
 * 布局：`layout align|distribute|grid|duplicate|stack`。
 * 校验：`validate [--overlap] [--allow-layer] [--ignore-widget ID] [--render] [--fail-on error|warning]`；
   `--render` 用无头浏览器探针实测溢出，`--fail-on` 命中时先输出报告再退出码 1。
 * 脚手架：`scaffold admin|stats|table|form|state|field`（admin 支持 nav-goto/nav-icon/breadcrumb/user/version）。
-* 导出：`export html PATH [--landing PAGE_ID]`、`export png PATH.zip [--only PAGE_ID … | --pages a,b]`，
+* 导出：`export html PATH [--landing PAGE_ID]`、`export png PATH.zip [--only PAGE_ID … | --pages a,b]`、
+  `render --page PAGE -o out.png [--scale 2]` 单页快照（不打 zip、只起一个浏览器进程），
   `serve [--detach --pid-file --log]` 后台预览，`undo` / `redo` / `status` / `repl`。
+* 会话：`project new` / `project open` 会记住当前项目，后续命令不带 `--project` 也接着用同一个文件。
 """
 
 from __future__ import annotations
@@ -34,11 +36,13 @@ import click
 
 from cli_anything.prototype_design import __version__
 from cli_anything.prototype_design.core.actions import parse_action
-from cli_anything.prototype_design.core.export import export_html, export_png_zip
+from cli_anything.prototype_design.core.export import export_html, export_png_page, export_png_zip
+from cli_anything.prototype_design.core.inspect import diff_projects, project_outline
 from cli_anything.prototype_design.core.project import (
     DocumentError,
     add_folder,
     add_page,
+    clear_default_style,
     clear_page,
     create_project,
     delete_node,
@@ -47,6 +51,7 @@ from cli_anything.prototype_design.core.project import (
     find_page,
     list_pages,
     list_tree,
+    load_project_with_kind,
     move_node,
     project_info,
     rename_node,
@@ -54,6 +59,7 @@ from cli_anything.prototype_design.core.project import (
     resize_page,
     save_project,
     page_detail,
+    set_default_style,
     set_theme,
     switch_page,
     sync_chrome,
@@ -64,6 +70,7 @@ from cli_anything.prototype_design.core.session import (
     set_repl_mode,
 )
 from cli_anything.prototype_design.core.widgets import (
+    AUTO_HEIGHT_TYPES,
     ORDER_MODES,
     UNSET,
     add_widget,
@@ -105,21 +112,25 @@ from cli_anything.prototype_design.utils.node_backend import (
 from cli_anything.prototype_design.utils.repl_skin import ReplSkin
 
 REPL_COMMANDS = {
-    "project new -o PATH [--blank]": "新建项目 JSON",
-    "project open PATH": "打开项目 JSON 或导出的 HTML",
+    "project new -o PATH [--blank]": "新建项目 JSON（并记住它）",
+    "project open PATH": "打开项目 JSON 或导出的 HTML（并记住它）",
     "project save": "保存项目和撤销历史",
     "project info": "查看项目摘要",
+    "project outline [--no-widgets]": "页面树 + 控件清单",
+    "project diff A.json B.json [--brief]": "两版原型的控件级差异",
     "project theme --set primary=#2563eb [--show]": "设计令牌",
-    "project sync-chrome --from PAGE [--to all|PAGE]": "把侧栏/顶栏复制到其它页",
+    "project styles --for button --style radius=8 [--show]": "按控件类型的默认样式",
+    "project sync-chrome --from PAGE [--to all|PAGE] [--prefix nav_,topbar_]": "把侧栏/顶栏复制到其它页",
     "page list / add / duplicate / resize / delete / rename / switch": "页面",
     "page replace --page PAGE --file ops.json": "整页重建（失败回滚）",
     "tree list / add-folder / rename / move / delete": "目录树",
     "widget types / icons / styles / list [--brief] / add / set / move / resize / order / remove": "控件",
-    "widget batch [--quiet] [--prune PREFIX]": "一次应用一批控件操作",
+    "widget batch [--quiet] [--prune PREFIX]": "一次应用一批控件操作（每条可带 page）",
     "layout align / distribute / grid / duplicate / stack": "对齐与均分",
     "validate [--overlap] [--render] [--fail-on error]": "静态校验 + 无头浏览器实测溢出",
     "scaffold admin / stats / table / form / state / field": "页面骨架与可复用区块",
     "export html PATH [--landing PAGE] / export png PATH.zip [--only PAGE]": "导出离线 HTML 或 PNG 压缩包",
+    "render --page PAGE -o OUT.png [--scale 2]": "单页快速截图",
     "serve [--detach --pid-file --log]": "本地预览",
     "undo / redo / status": "撤销与会话",
     "help / quit": "帮助和退出",
@@ -129,7 +140,7 @@ GLOBAL_OPTIONS = ("--json", "--project", "--dry-run", "--strict-project")
 
 # 写到错误位置时最常撞的子命令选项：给出「应写在子命令之后」的提示与正确示例。
 SUBCOMMAND_OPTIONS: dict[str, str] = {
-    "--page": "widget list/add/set …、page 与 layout/scaffold 系列，例如 widget list --page PAGE_ID",
+    "--page": "widget/list/layout/scaffold 与 render，例如 widget list --page PAGE_ID 或 render --page PAGE_ID -o a.png",
     "--x": "widget add/upsert/move、layout、scaffold 系列，例如 widget add text --x 24 --y 48",
     "--y": "widget add/upsert/move、layout、scaffold 系列，例如 widget add text --x 24 --y 48",
     "--width": "widget add/upsert/resize、layout、scaffold 系列，例如 widget resize ID --width 320 --height 120",
@@ -141,6 +152,10 @@ SUBCOMMAND_OPTIONS: dict[str, str] = {
     "--file": "widget batch 与 page replace，例如 page replace --page PAGE --file ops.json",
     "--only": "export png，例如 export png out.zip --only PAGE_ID",
     "--landing": "export html，例如 export html out.html --landing PAGE_ID",
+    "--prefix": "project sync-chrome，例如 project sync-chrome --from PAGE --prefix nav_,topbar_,custom_",
+    "--for": "project styles，例如 project styles --for button --style borderRadius=8",
+    "--variant": "scaffold table / widget add table，例如 --set variant=plain",
+    "--scale": "export png / render，例如 render --page PAGE -o a.png --scale 2",
     "--prune": "widget batch，例如 widget batch --prune pn_",
     "--brief": "widget list，例如 widget list --brief",
     "--quiet": "widget batch，例如 widget batch --quiet",
@@ -148,7 +163,7 @@ SUBCOMMAND_OPTIONS: dict[str, str] = {
     "--fail-on": "validate，例如 validate --fail-on error",
     "--allow-layer": "validate，例如 validate --overlap --allow-layer",
     "--ignore-widget": "validate，例如 validate --overlap --ignore-widget w_1",
-    "--auto-height": "widget add，例如 widget add text --auto-height",
+    "--auto-height": "widget add/upsert，例如 widget add text --auto-height（text 与 html）",
 }
 
 
@@ -473,6 +488,10 @@ def cli(ctx: click.Context, use_json: bool, project_path: str | None, dry_run: b
             get_session().open_path(project_path)
         except DocumentError as exc:
             fail(ctx, exc)
+    else:
+        # 每个子命令都是新进程：不带 --project 时恢复上一次 new/open 的文件，
+        # 否则文档里承诺的“不给 --project 就操作上次的项目”根本不成立。
+        get_session().open_last()
     if strict_project and not project_path and ctx.invoked_subcommand not in (None, "project", "repl", "status"):
         fail(
             ctx,
@@ -526,6 +545,13 @@ def guarded(fn):
             return fn(*args, **kwargs)
         except DocumentError as exc:
             fail(ctx, exc)
+        except (click.exceptions.ClickException, click.exceptions.Exit, click.Abort):
+            # Click 自己的控制流（用法错误退出码 2、Abort、Exit）原样上抛。
+            raise
+        except Exception as exc:  # noqa: BLE001 - --json 契约优先于 Python 栈
+            # 未知选项由 Click 处理；其它意外异常也必须转成 {"ok": false}，
+            # 否则 agent 拿到的是 traceback 而不是可解析的错误。
+            fail(ctx, DocumentError(f"内部错误（{type(exc).__name__}）：{exc}"))
 
     return wrapper
 
@@ -546,7 +572,7 @@ def project_new(ctx, output_path: str, name: str, blank: bool, overwrite: bool) 
     created = create_project(name, blank=blank)
     if not ctx.obj.get("dry_run"):
         save_project(output_path, created, overwrite=overwrite)
-    sess.set_project(created, output_path, reset_history=True)
+    sess.set_project(created, output_path, reset_history=True, remember=not ctx.obj.get("dry_run"))
     if not ctx.obj.get("dry_run"):
         sess.save_session()
     emit(
@@ -612,15 +638,93 @@ def project_theme_cmd(ctx, sets: tuple[str, ...], show: bool) -> None:
     emit(ctx, ok(result), summary)
 
 
+@project.command("styles")
+@click.option("--for", "widget_type", default=None, metavar="TYPE", help="控件类型，例如 button / input / table")
+@click.option("--style", "styles", multiple=True, help="按类型的默认 CSS key=value，可重复")
+@click.option("--replace", is_flag=True, default=False, help="用本次 style 整体替掉该类型的旧默认")
+@click.option("--clear", is_flag=True, default=False, help="删除该类型（或全部）默认样式")
+@click.option("--show", is_flag=True, default=False, help="只读显示 project.defaultStyles")
+@guarded
+def project_styles_cmd(ctx, widget_type: str | None, styles: tuple[str, ...], replace: bool, clear: bool, show: bool) -> None:
+    """按控件类型预置样式（project.defaultStyles），add/upsert 时自动合并。"""
+    if clear:
+        result = get_session().mutate(lambda project_doc: clear_default_style(project_doc, widget_type))
+        emit(
+            ctx,
+            ok(result),
+            f"已清除默认样式：{'、'.join(result['removed']) or '（无）'}",
+        )
+        return
+    values = parse_pairs(styles, "--style")
+    if values:
+        if not widget_type:
+            raise DocumentError("--style 需要配 --for TYPE，例如 --for button --style borderRadius=8")
+        result = get_session().mutate(
+            lambda project_doc: set_default_style(project_doc, widget_type, values, replace=replace)
+        )
+        summary = json.dumps(result["style"], ensure_ascii=False)
+        emit(
+            ctx,
+            with_warnings(ok(result), result.get("warnings") or []),
+            f"{result['type']} 默认样式：{summary}",
+        )
+        return
+    if not show:
+        raise DocumentError("需要 --for TYPE --style k=v（可重复）、--clear 或 --show")
+    stored = get_session().require_project().get("defaultStyles") or {}
+    emit(ctx, ok({"defaultStyles": stored}), json.dumps(stored, ensure_ascii=False) or "（未设置 defaultStyles）")
+
+
+@project.command("outline")
+@click.option("--no-widgets", "no_widgets", is_flag=True, default=False, help="只给页面与控件类型统计，不逐条列控件")
+@guarded
+def project_outline_cmd(ctx, no_widgets: bool) -> None:
+    """页面树 + 控件清单（带几何与动作），比翻 JSON 快。"""
+    outline = project_outline(get_session().require_project(), include_widgets=not no_widgets)
+    summary = f"{outline['pageCount']} 页 / {outline['widgetCount']} 个控件"
+    for page in outline["pages"]:
+        summary += f"\n  {page['path']}（{page['widgetCount']}）"
+    emit(ctx, ok(outline), summary)
+
+
+@project.command("diff")
+@click.argument("before_path")
+@click.argument("after_path")
+@click.option("--brief", is_flag=True, default=False, help="只列改动字段名，不带 before/after 值")
+@guarded
+def project_diff_cmd(ctx, before_path: str, after_path: str, brief: bool) -> None:
+    """两个项目 JSON 的控件级差异（新增/删除/修改），设计稿迭代时看这个。"""
+    before, _ = load_project_with_kind(before_path)
+    after, _ = load_project_with_kind(after_path)
+    result = diff_projects(before, after, brief=brief)
+    emit(
+        ctx,
+        ok({"before": os.path.abspath(before_path), "after": os.path.abspath(after_path), **result}),
+        result["summary"],
+    )
+
+
 @project.command("sync-chrome")
 @click.option("--from", "source", required=True, metavar="PAGE_ID", help="源页面 id（带 nav_/topbar_ 控件的母版）")
 @click.option("--to", "targets", multiple=True, metavar="all|PAGE_ID", help="目标页，可重复/逗号；默认 all（除源页以外全部）")
+@click.option("--prefix", "prefixes", multiple=True, metavar="PREFIX", help="额外母版前缀，可重复/逗号（默认已含 nav_,topbar_）")
+@click.option("--id", "ids", multiple=True, metavar="WIDGET_ID", help="显式指定要同步的控件 id，可重复/逗号")
 @guarded
-def project_sync_chrome_cmd(ctx, source: str, targets: tuple[str, ...]) -> None:
-    """把源页的侧栏/顶栏（id 前缀 nav_/topbar_）复制到其它页，改一次样式不用重跑每页。"""
+def project_sync_chrome_cmd(
+    ctx, source: str, targets: tuple[str, ...], prefixes: tuple[str, ...], ids: tuple[str, ...]
+) -> None:
+    """把源页的侧栏/顶栏（id 前缀 nav_/topbar_，可追加）复制到其它页。"""
     chosen = flatten_ids(targets)
+    extra_prefixes = flatten_ids(prefixes)
+    chosen_ids = flatten_ids(ids)
     result = get_session().mutate(
-        lambda project_doc: sync_chrome(project_doc, source, chosen or "all")
+        lambda project_doc: sync_chrome(
+            project_doc,
+            source,
+            chosen or "all",
+            prefixes=extra_prefixes or None,
+            ids=chosen_ids or None,
+        )
     )
     pages = result.get("pages") or []
     detail = "，".join(f"{item['pageId']} 复制 {item['copied']} 个" for item in pages)
@@ -837,7 +941,13 @@ def widget_list(ctx, page_id: str | None, brief: bool) -> None:
 @click.option("--height", default=None, type=float, help="直接指定高度，免去二次 resize")
 @click.option("--id", "widget_id", default=None, help="指定稳定 id（脚本重跑时便于 upsert）")
 @click.option("--centered", is_flag=True, default=False)
-@click.option("--auto-height", "auto_height", is_flag=True, default=False, help="按 props.text 自动撑高（目前只支持 text）")
+@click.option(
+    "--auto-height",
+    "auto_height",
+    is_flag=True,
+    default=False,
+    help="按内容自动撑高：text 用盒模型估算，html 用无头浏览器实测",
+)
 @click.option("--set", "sets", multiple=True, help="prop key=value")
 @click.option("--style", "styles", multiple=True, help="任意 CSS key=value")
 @click.option("--action", "action", default=None, help="goto:PAGE_ID / toggle:WIDGET_ID / back / url:https://…")
@@ -847,8 +957,11 @@ def widget_add(
     ctx, widget_type, x, y, width, height, widget_id, centered, auto_height, sets, styles, action, page_id
 ) -> None:
     defaults = widget_defaults(widget_type)
-    if auto_height and defaults.get("type") != "text":
-        raise DocumentError(f"--auto-height 目前只支持 text 控件，收到 {defaults.get('type')}")
+    if auto_height and defaults.get("type") not in AUTO_HEIGHT_TYPES:
+        raise DocumentError(
+            f"--auto-height 支持 {'、'.join(sorted(AUTO_HEIGHT_TYPES))}，收到 {defaults.get('type')}；"
+            "其它控件直接用 --height"
+        )
     props = parse_pairs(sets, "--set")
     style = parse_pairs(styles, "--style")
     warnings: list[str] = []
@@ -900,10 +1013,24 @@ def widget_find(ctx, text, type_, page_id) -> None:
 @click.option("--style", "styles", multiple=True)
 @click.option("--action", "action", default=None)
 @click.option("--replace", is_flag=True, default=False, help="丢弃本次未提到的旧 props/style（先重置为组件默认）")
+@click.option(
+    "--auto-height",
+    "auto_height",
+    is_flag=True,
+    default=False,
+    help="按内容自动撑高：text 用盒模型估算，html 用无头浏览器实测",
+)
 @click.option("--page", "page_id", default=None)
 @guarded
-def widget_upsert(ctx, widget_type, widget_id, x, y, width, height, sets, styles, action, replace, page_id) -> None:
+def widget_upsert(
+    ctx, widget_type, widget_id, x, y, width, height, sets, styles, action, replace, auto_height, page_id
+) -> None:
     defaults = widget_defaults(widget_type)
+    if auto_height and defaults.get("type") not in AUTO_HEIGHT_TYPES:
+        raise DocumentError(
+            f"--auto-height 支持 {'、'.join(sorted(AUTO_HEIGHT_TYPES))}，收到 {defaults.get('type')}；"
+            "其它控件直接用 --height"
+        )
     warnings: list[str] = []
     result = get_session().mutate(
         lambda project_doc: upsert_widget(
@@ -920,6 +1047,7 @@ def widget_upsert(ctx, widget_type, widget_id, x, y, width, height, sets, styles
             height=height,
             page_id=page_id,
             warnings=warnings,
+            auto_height=auto_height,
         )
     )
     emit(ctx, with_warnings(ok({"widget": result}), warnings), f"已写入 {result['id']}")
@@ -1304,12 +1432,18 @@ def scaffold_stats_cmd(ctx, x, y, width, count, labels, values, notes, page_id) 
 @click.option("--row-actions", "row_actions", multiple=True, metavar="TEXT=ACTION,…", help="行尾操作列：编辑=goto:page_x,删除")
 @click.option("--column-width", "column_widths", multiple=True, type=float, help="px 列宽，可重复")
 @click.option("--row-height", default=44, type=int)
+@click.option(
+    "--variant",
+    type=click.Choice(["bordered", "plain", "zebra"]),
+    default=None,
+    help="表格描边方式：bordered 全描边（默认）、plain 只留行分隔线、zebra 斑马纹",
+)
 @click.option("--no-filters", is_flag=True, default=False)
 @click.option("--no-pagination", is_flag=True, default=False)
 @click.option("--page", "page_id", default=None)
 @guarded
 def scaffold_table_cmd(
-    ctx, x, y, width, title, subtitle, columns, rows, row_json, row_actions, column_widths, row_height, no_filters, no_pagination, page_id
+    ctx, x, y, width, title, subtitle, columns, rows, row_json, row_actions, column_widths, row_height, variant, no_filters, no_pagination, page_id
 ) -> None:
     parsed_rows: list[list[Any]] = [
         [cell.strip() for cell in row.split("|")] for row in rows
@@ -1330,6 +1464,7 @@ def scaffold_table_cmd(
             with_filters=not no_filters,
             with_pagination=not no_pagination,
             row_actions=parse_row_actions(row_actions),
+            variant=variant,
             page_id=page_id,
         )
     )
@@ -1544,6 +1679,32 @@ def export_png_cmd(
     )
 
 
+@cli.command("render")
+@click.option("--page", "page", required=True, metavar="PAGE_ID|NAME", help="要截图的页面 id 或页面名称")
+@click.option("-o", "--output", "output_path", required=True, metavar="PATH.png", help="PNG 输出路径")
+@click.option("--overwrite", is_flag=True, default=False)
+@click.option("--browser", default=None, help="无头浏览器路径，默认自动探测")
+@click.option("--scale", default=1.0, type=float, help="像素密度，2 表示 @2x")
+@click.option("--timeout", default=60.0, type=float, help="截图超时（秒）")
+@guarded
+def render_cmd(ctx, page: str, output_path: str, overwrite: bool, browser: str | None, scale: float, timeout: float) -> None:
+    """单页快速截图：不打 zip、不写单页 HTML，只起一个浏览器进程。"""
+    result = export_png_page(
+        get_session().require_project(),
+        page,
+        output_path,
+        overwrite=overwrite,
+        browser=browser,
+        scale=scale,
+        timeout=timeout,
+    )
+    emit(
+        ctx,
+        ok(result),
+        f"已截图 {result['pageName']}（{result['width']}×{result['height']} @{result['scale']}x）→ {result['output']}",
+    )
+
+
 @cli.command("serve")
 @click.option("--port", default=3848, type=int)
 @click.option("--host", default="127.0.0.1")
@@ -1642,7 +1803,6 @@ def redo_cmd(ctx) -> None:
 @guarded
 def status_cmd(ctx) -> None:
     emit(ctx, ok(get_session().status()))
-
 
 @cli.command("repl")
 @click.pass_context

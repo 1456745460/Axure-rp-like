@@ -177,7 +177,9 @@ def test_widget_add_text_auto_height_and_the_type_guard(tmp_path):
 
     guarded = invoke(["widget", "add", "card", "--project", str(target), "--auto-height"])
     assert guarded.exit_code == 1
-    assert "只支持 text" in guarded.output
+    # text 与 html 都支持 --auto-height，其它类型仍然是明确的用法错误。
+    assert "--auto-height 支持" in guarded.output
+    assert "html" in guarded.output and "text" in guarded.output
 
 
 def test_widget_batch_quiet_and_prune(tmp_path):

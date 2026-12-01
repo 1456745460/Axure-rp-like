@@ -7,7 +7,9 @@ producing a zip without images.
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -139,3 +141,94 @@ def screenshot(
         detail = (completed.stderr or completed.stdout or "").strip().splitlines()[-3:]
         raise DocumentError(f"截图失败：{html_path}" + (f"（{' | '.join(detail)}）" if detail else ""))
     return str(target)
+
+
+_MEASURE_ATTR = re.compile(r"""data-measure\s*=\s*(?:"([^"]*)"|'([^']*)')""", re.IGNORECASE)
+
+# 量真实内容高度：控件盒被压成 1px 时 scrollHeight 仍然报告被裁掉的内容高度。
+_MEASURE_SCRIPT = """
+<script>
+(function () {
+  function run() {
+    var node = document.querySelector('[data-widget-id]');
+    var height = node ? Math.max(node.scrollHeight, Math.ceil(node.getBoundingClientRect().height)) : 0;
+    document.body.setAttribute('data-measure', JSON.stringify({ height: height }));
+  }
+  if (document.readyState === 'complete') run();
+  else window.addEventListener('load', run);
+  setTimeout(run, 60);
+})();
+</script>
+"""
+
+
+def measure_html_height(
+    fragment: str,
+    width: int,
+    style: dict | None = None,
+    *,
+    browser: str | None = None,
+    timeout: float = 60,
+) -> int:
+    """Measure how tall an ``html`` widget's content really is at ``width``.
+
+    Renders the widget through the real export pipeline (so sanitizing, scoping
+    and CSS match), squeezes its box to 1px and reads ``scrollHeight`` back from
+    the serialized DOM. Used by ``widget add html --auto-height``.
+    """
+    from cli_anything.prototype_design.utils.node_backend import render_html
+
+    if not str(fragment or "").strip():
+        raise DocumentError("html 控件没有内容，无法测量高度")
+    engine = find_browser(browser)
+    project = {
+        "name": "measure",
+        "tree": [],
+        "pages": [
+            {
+                "id": "page_measure",
+                "name": "measure",
+                "width": max(1, int(width)),
+                "height": 4000,
+                "widgets": [
+                    {
+                        "id": "w_measure",
+                        "type": "html",
+                        "name": "measure",
+                        "x": 0,
+                        "y": 0,
+                        "width": max(1, int(width)),
+                        "height": 1,
+                        "zIndex": 1,
+                        "props": {"html": fragment},
+                        "style": dict(style or {}),
+                    }
+                ],
+            }
+        ],
+        "currentPageId": "page_measure",
+    }
+    html_text = render_html(project, {"bare": True})
+    marker = html_text.rfind("</body>")
+    if marker < 0:
+        raise DocumentError("测量页缺少 </body>，无法注入测量脚本")
+    html_text = f"{html_text[:marker]}{_MEASURE_SCRIPT}{html_text[marker:]}"
+    workdir = tempfile.mkdtemp(prefix="prototype-measure-")
+    try:
+        html_path = Path(workdir) / "index.html"
+        html_path.write_text(html_text, encoding="utf-8")
+        dom = dump_dom(engine, str(html_path), timeout)
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+    match = _MEASURE_ATTR.search(dom or "")
+    if not match:
+        raise DocumentError("测量脚本没有返回结果（浏览器禁用了脚本？）")
+    raw = match.group(1) if match.group(1) is not None else match.group(2)
+    try:
+        payload = json.loads(raw.replace("&quot;", '"'))
+        height = int(payload.get("height") or 0)
+    except (TypeError, ValueError, json.JSONDecodeError) as exc:
+        raise DocumentError(f"测量结果不是数字：{raw}") from exc
+    if height <= 0:
+        raise DocumentError("测量结果为空：内容高度为 0")
+    return height

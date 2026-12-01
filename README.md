@@ -74,25 +74,35 @@ pip install -e .
 CLI="python3 -m cli_anything.prototype_design"
 
 $CLI --json project new -o app.json --name 管理端
-$CLI --json --project app.json project theme --set primary=#2563eb --set radius=10
+# project new/open 会记住当前项目：后面的命令可以不传 --project
+$CLI --json project theme --set primary=#2563eb --set radius=10 --set buttonRadius=8 --set controlHeight=36
 
-# 母版页：导航一次带图标 + 跳转，返回值 navItems 不用手抄 id
-$CLI --json --project app.json scaffold admin --name 项目集 --nav 项目集,服务器,JDK \
+# 组件级默认样式：按钮圆角/字重不用每个控件再写一遍
+$CLI --json project styles --for button --style borderRadius=8 --style fontWeight=500
+
+# 母版页：导航一次带图标 + 跳转（值可以是页面名称），返回值 navItems 不用手抄 id
+$CLI --json scaffold admin --name 项目集 --nav 项目集,服务器,JDK \
   --nav-goto "项目集=page_a,服务器=page_b" --nav-icon --breadcrumb 项目集 --user 王冰冰
 
-$CLI --json --project app.json scaffold table --x 256 --y 416 --title 项目列表 \
+# 现代数据表：只留行分隔线，rowActions 仍然可点（不用退回 html 控件）
+$CLI --json scaffold table --x 256 --y 416 --title 项目列表 --variant plain \
   --columns "项目名称,类型,服务器" \
   --row-json '[["fast-web","Vite","生产 A"]]' \
-  --row-actions "编辑=goto:page_a,构建,删除" \
+  --row-actions "编辑=goto:项目集,构建,删除" \
   --column-width 220 --column-width 120 --column-width 160
 
-$CLI --json --project app.json validate --overlap --render      # 无头浏览器实测溢出
-$CLI --json --project app.json export html app.html --landing page_a --overwrite
-$CLI --json --project app.json export png app.zip --overwrite
-$CLI --json --project app.json export png preview.zip --only page_a --overwrite  # 迭代只重截一页
+# 一条 batch 写多页：每条 op 自带 page（id 或名称）
+$CLI --json widget batch --file ops.json --quiet
+
+$CLI --json validate --overlap --render      # 无头浏览器实测溢出
+$CLI --json render --page 项目集 -o shot.png --scale 2   # 单页快照，约 1 秒
+$CLI --json export html app.html --landing page_a --overwrite
+$CLI --json export png app.zip --overwrite
+$CLI --json export png preview.zip --only page_a --overwrite  # 迭代只重截一页
+$CLI --json project diff old.json app.json  # 两版原型的控件级差异
 ```
 
-能力面：`scaffold admin/stats/table/form/state/field`（母版导航、图标、面包屑、指标副文本、跨列表单、表格行操作、空/加载/错误状态）、`layout`、`project theme`（design tokens → `:root{--fb-*}`）、`project sync-chrome`（多页母版同步）、`validate`（severity 分级 + 单元格折行 + 悬空 action + `--render` 浏览器探针 + `--allow-layer/--ignore-widget/--fail-on`）、`widget batch --prune --quiet`、`widget list --brief`、`widget add text --auto-height`、`page replace`、`export html --landing`、`export png --only`、`serve --detach`。表格 `cell.link` 与 `rowActions` 导出后可点，`select` placeholder 与 `value` 行为已修正。
+能力面：`scaffold admin/stats/table/form/state/field`（母版导航、图标、面包屑、指标副文本、跨列表单、表格行操作与 `--variant`、空/加载/错误状态）、`layout`、`project theme`（design tokens + 组件级 `buttonRadius/controlRadius/buttonHeight/controlHeight` → `:root{--fb-*}`）、`project styles`（`defaultStyles` 按类型预置样式）、`project sync-chrome --prefix/--id`（自定义侧栏也能母版同步）、`project outline` / `project diff`、`validate`（severity 分级 + 单元格折行 + 悬空 action + `--render` 浏览器探针 + `--allow-layer/--ignore-widget/--fail-on`）、`widget batch --prune --quiet`（每条 op 可带 `page`）、`widget list --brief`、`widget add text|html --auto-height`、`page replace`、`export html --landing`、`export png --only`、`render`（单页 PNG）、`serve --detach`。表格 `cell.link` 与 `rowActions` 导出后可点；`table.variant` 可主题化；`button/input/select/tag` 支持 `props.icon`；`html` 控件支持 `props.scope` 样式隔离；`goto:` 接受页面名称。
 
 需要本机 Node。详见 `agent-harness/SPEC.md`、端到端示例 `agent-harness/examples/build-admin.py` 与 `skills/cli-anything-prototype-design/SKILL.md`。
 

@@ -1,5 +1,7 @@
 export const PROJECT_SCRIPT_ID = 'prototype-project'
 export const PROJECT_DOCUMENT_KEYS = ['name', 'tree', 'pages', 'currentPageId']
+// 可选顶层字段：CLI 写进去的主题令牌与按类型默认样式，GUI 保存时必须原样带回去。
+export const PROJECT_DOCUMENT_OPTIONAL_KEYS = ['theme', 'defaultStyles']
 
 const clone = (value) => JSON.parse(JSON.stringify(value))
 
@@ -8,12 +10,17 @@ export function serializeProjectDocument(project) {
   const currentPageId = pages.some((page) => page?.id === project?.currentPageId)
     ? project.currentPageId
     : pages[0]?.id || null
-  return {
+  const document = {
     name: String(project?.name || '未命名项目').trim() || '未命名项目',
     tree: Array.isArray(project?.tree) ? clone(project.tree) : [],
     pages,
     currentPageId
   }
+  for (const key of PROJECT_DOCUMENT_OPTIONAL_KEYS) {
+    const value = project?.[key]
+    if (value && typeof value === 'object' && Object.keys(value).length) document[key] = clone(value)
+  }
+  return document
 }
 
 export function formatProjectJson(project) {

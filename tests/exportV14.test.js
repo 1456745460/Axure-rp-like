@@ -209,7 +209,7 @@ test('project.theme injects :root css variables and numeric tokens become px', (
   ))
   assert.match(html, /:root\{--fb-primary:#7c3aed;--fb-border:#e5e7eb;--fb-radius:10px;--fb-font:13px\}/)
   assert.match(html, /\.w-btn \{ border: 1px solid var\(--fb-primary, #409eff\)/)
-  assert.match(html, /border-radius: var\(--fb-radius, 4px\)/)
+  assert.match(html, /border-radius: var\(--fb-button-radius, var\(--fb-radius, 4px\)\)/)
   assert.match(html, /font-size: var\(--fb-font, 14px\)/)
   // widget style 里的 var(--fb-primary) 必须原样透传。
   assert.match(html, /color:var\(--fb-primary\)/)

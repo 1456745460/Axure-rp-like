@@ -20,7 +20,7 @@ from __future__ import annotations
 import unicodedata
 from typing import Any, Iterable, Sequence
 
-from cli_anything.prototype_design.core.project import DocumentError, add_page, current_page, find_page
+from cli_anything.prototype_design.core.project import DocumentError, add_page, find_page, require_page
 from cli_anything.prototype_design.core.validate import estimated_text_height
 from cli_anything.prototype_design.core.widgets import add_widget, set_widget
 from cli_anything.prototype_design.utils.node_backend import widget_defaults
@@ -33,6 +33,8 @@ PAGE_BG = "#f5f7fb"
 TOPBAR_BG = "#ffffff"
 CARD_BORDER = "#e5e7eb"
 MUTED_TEXT = "#6b7280"
+# 与 src/utils/exportHtml.js 的 TABLE_VARIANTS 保持一致（表格描边方式）。
+TABLE_VARIANTS = ("bordered", "plain", "zebra")
 TEXT_COLOR = "#111827"
 LABEL_COLOR = "#374151"
 ERROR_COLOR = "#f56c6c"
@@ -80,15 +82,7 @@ def _defaults(kind: str) -> dict[str, Any]:
 
 
 def _page(project: dict[str, Any], page_id: str | None) -> dict[str, Any]:
-    if page_id:
-        page = find_page(project, page_id)
-        if not page:
-            raise DocumentError(f"页面不存在：{page_id}")
-        return page
-    page = current_page(project)
-    if not page:
-        raise DocumentError("当前没有页面")
-    return page
+    return require_page(project, page_id)
 
 
 def _clean(value: Any) -> str:
@@ -740,12 +734,19 @@ def add_table_block(
     with_filters: bool = True,
     with_pagination: bool = True,
     row_actions: Sequence[dict[str, Any]] | None = None,
+    variant: str | None = None,
     page_id: str | None = None,
 ) -> dict[str, Any]:
-    """Filter bar + card + table + pagination, sized to stay uncropped."""
+    """Filter bar + card + table + pagination, sized to stay uncropped.
+
+    ``variant`` 透传给表格的 props.variant（bordered/plain/zebra），plain/zebra
+    只留行分隔线，是不用退回 html 控件写表的前提。
+    """
     page = _page(project, page_id)
     if not columns:
         raise DocumentError("columns 不能为空")
+    if variant is not None and variant not in TABLE_VARIANTS:
+        raise DocumentError(f"--variant 只能是 {'、'.join(TABLE_VARIANTS)}，收到：{variant}")
     if len(rows) > 50:
         raise DocumentError("行数超过 50，请分页后分次添加")
     prepared_rows = _prepare_rows(rows)
@@ -775,7 +776,7 @@ def add_table_block(
             cursor + 40,
             min(320, width / 3),
             38,
-            props={"value": "", "placeholder": "输入关键词"},
+            props={"value": "", "placeholder": "输入关键词", "icon": "Search"},
             style={"borderRadius": 6, "fontSize": 13},
             name="搜索框",
         )
@@ -827,6 +828,8 @@ def add_table_block(
     }
     if prepared_actions:
         table_props["rowActions"] = prepared_actions
+    if variant:
+        table_props["variant"] = variant
     table_id = _add(
         project,
         page,
@@ -859,6 +862,7 @@ def add_table_block(
         "tableHeight": table_height,
         "blockHeight": (cursor - y) + card_height,
         "rowActionCount": len(prepared_actions),
+        "variant": variant or "bordered",
     }
 
 

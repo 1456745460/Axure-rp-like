@@ -97,3 +97,14 @@ Subprocess tests printed `[_resolve_cli] Using installed command: .../cli-anythi
 - Does not open JSON in the Vue/Tauri editor (deferred).
 - Live preview / `cli-hub previews` not implemented.
 - PyPI publish not in scope.
+
+## v1.5 additions (`test_v15.py`)
+
+- `session`：`project new` / `project open` 跨进程记住项目（`current.json` 指针）、指针失效不阻塞命令、`--dry-run new` 不落指针。
+- `batch`：非 `DocumentError` 包装成 `ops[i]（op id）失败：…`；`--continue-on-error` 逐项带 `id` 与 `error`；CLI 退出码 1 + JSON。
+- 空项目提示、`resolve_page_id`（id / 名称 / 重名）、`goto:` 与 `toggle:` 接受名称。
+- `validate`：`text_box_metrics` 读 `style.padding`/`style.lineHeight`；`table_cell_padding` 影响折行估算；装饰 `icon` 与 `props.ignoreOverlap` 豁免重叠。
+- `defaultStyles`（合并顺序、`--replace`、保存/重载、CLI `project styles`）、theme 的 `controlHeight`/`buttonHeight` 默认高度。
+- `widget batch` 每条 op 的 `page`；`sync-chrome --prefix/--id`（幂等、无匹配时报错）。
+- `project outline` / `project diff`（含 `--brief`）。
+- 渲染侧在 `tests/v15.test.js`（Node）：表格 `variant`、图标 props、`scopeHtmlContent`、主题组件令牌、`serializeProjectDocument` 保留 `theme`/`defaultStyles`。

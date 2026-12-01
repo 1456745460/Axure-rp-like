@@ -454,9 +454,10 @@ def test_sync_chrome_targets_are_explicit_and_validated():
         sync_chrome(project, source["id"], "page_missing")
     with pytest.raises(DocumentError, match="页面不存在"):
         sync_chrome(project, "page_missing")
-    # 源页没有 chrome 控件时什么都不复制
+    # 源页没有可同步的母版控件时报错，而不是静默复制 0 个（自定义侧栏要 --prefix/--id）
     empty = create_project("empty")
-    assert sync_chrome(empty, empty["pages"][0]["id"])["totalCopied"] == 0
+    with pytest.raises(DocumentError, match="没有可同步的母版控件"):
+        sync_chrome(empty, empty["pages"][0]["id"])
 
 
 def test_sync_chrome_remaps_toggle_targets_inside_the_chrome():

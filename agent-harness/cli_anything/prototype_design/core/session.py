@@ -6,6 +6,7 @@ import copy
 import hashlib
 import json
 import os
+import time
 from pathlib import Path
 from typing import Any, Callable, TypeVar
 
@@ -33,6 +34,16 @@ def session_root() -> Path:
 def session_file_for(project_path: str) -> Path:
     digest = hashlib.sha256(os.path.abspath(project_path).encode("utf-8")).hexdigest()[:16]
     return session_root() / f"{digest}.json"
+
+
+def pointer_file() -> Path:
+    """The project this machine last created/opened, so one-shot commands share it.
+
+    Every CLI call is a separate process: the undo history file is keyed by
+    project path, but nothing remembered *which* path was current, so
+    ``project new`` in one call left the next call with no open project.
+    """
+    return session_root() / "current.json"
 
 
 def _locked_save_json(path, data, **dump_kwargs) -> None:
@@ -71,6 +82,7 @@ class Session:
         self._past: list[dict[str, Any]] = []
         self._future: list[dict[str, Any]] = []
         self._modified = False
+        self.last_error: str | None = None
 
     def has_project(self) -> bool:
         return self.project is not None
@@ -86,24 +98,65 @@ class Session:
         keys = [*DOCUMENT_KEYS, *OPTIONAL_DOCUMENT_KEYS]
         return copy.deepcopy({key: project[key] for key in keys if key in project})
 
-    def set_project(self, project: dict[str, Any], path: str, *, reset_history: bool = False) -> None:
+    def set_project(
+        self,
+        project: dict[str, Any],
+        path: str,
+        *,
+        reset_history: bool = False,
+        remember: bool = True,
+    ) -> None:
         self.project = validate_project(project, path)
         self.project_path = os.path.abspath(path)
         self.source_path = None
         self._modified = False
+        self.last_error = None
         if reset_history:
             self._past = []
             self._future = []
         else:
             self._load_history()
+        if remember:
+            self._remember()
 
-    def open_path(self, path: str) -> dict[str, Any]:
+    def open_path(self, path: str, *, remember: bool = True) -> dict[str, Any]:
         project, is_html = load_project_with_kind(path)
         # 导出 HTML 只作为读取来源：写回同目录的 .json，绝不覆盖 HTML 本身。
         target = derived_json_path(path) if is_html else path
-        self.set_project(project, target)
+        self.set_project(project, target, remember=remember)
         self.source_path = os.path.abspath(path) if is_html else None
         return project
+
+    def open_last(self) -> bool:
+        """Re-open the project remembered by the previous process (silently).
+
+        A stale pointer (file moved/deleted/corrupted) must never break a command
+        that was going to pass ``--project`` anyway, so every failure is swallowed
+        into ``last_error`` and reported by ``status``.
+        """
+        remembered = last_project_path()
+        if not remembered:
+            return False
+        try:
+            self.open_path(remembered, remember=False)
+        except DocumentError as exc:
+            self.last_error = f"上次打开的项目无法恢复（{remembered}）：{exc}"
+            return False
+        return True
+
+    def _remember(self) -> None:
+        if not self.project_path:
+            return
+        try:
+            _locked_save_json(
+                str(pointer_file()),
+                {"projectPath": self.project_path, "updatedAt": int(time.time())},
+                ensure_ascii=False,
+                indent=2,
+            )
+        except OSError:
+            # 会话指针是便利设施：写不了也不该让命令失败。
+            pass
 
     def mutate(self, fn: Callable[[dict[str, Any]], T]) -> T:
         project = self.require_project()
@@ -154,6 +207,8 @@ class Session:
                 "modified": False,
                 "canUndo": False,
                 "canRedo": False,
+                "rememberedProject": last_project_path(),
+                "sessionWarning": self.last_error,
             }
         from cli_anything.prototype_design.core.project import project_info
 
@@ -200,6 +255,24 @@ class Session:
             ensure_ascii=False,
             indent=2,
         )
+
+
+def last_project_path() -> str | None:
+    """The remembered project path, or ``None`` when there is no usable pointer."""
+    path = pointer_file()
+    if not path.is_file():
+        return None
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    remembered = str(data.get("projectPath") or "").strip()
+    if not remembered or not os.path.isfile(remembered):
+        return None
+    return remembered
 
 
 _SESSION: Session | None = None

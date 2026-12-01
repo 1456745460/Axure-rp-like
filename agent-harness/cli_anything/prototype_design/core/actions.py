@@ -11,13 +11,17 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from cli_anything.prototype_design.core.project import DocumentError
+from cli_anything.prototype_design.core.project import DocumentError, resolve_page_id
 
 ACTION_TYPES = ("goto", "toggle", "back", "url")
 
 
 def parse_action(spec: str | None) -> dict[str, Any] | None:
-    """Parse ``goto:PAGE_ID`` / ``toggle:WIDGET_ID`` / ``back`` / ``url:https://…`` / JSON."""
+    """Parse ``goto:PAGE`` / ``toggle:WIDGET`` / ``back`` / ``url:https://…`` / JSON.
+
+    ``PAGE``/``WIDGET`` may be an id or a name; :func:`validate_action` resolves
+    names to ids before the action is stored.
+    """
     if spec is None:
         return None
     text = str(spec).strip()
@@ -38,7 +42,12 @@ def parse_action(spec: str | None) -> dict[str, Any] | None:
 
 
 def validate_action(project: dict[str, Any], action: dict[str, Any] | None) -> dict[str, Any] | None:
-    """Fail fast when a goto/toggle points at something that does not exist."""
+    """Fail fast when a goto/toggle points at something that does not exist.
+
+    Targets may be written as a page/widget **name** (``goto:首页``): the name is
+    resolved to its id here and the stored action always carries the id, so the
+    exported prototype and later renames keep working.
+    """
     if not action:
         return action
     kind = action["type"]
@@ -46,17 +55,38 @@ def validate_action(project: dict[str, Any], action: dict[str, Any] | None) -> d
     if kind == "goto":
         if not target:
             raise DocumentError("goto 动作需要目标页面 id，例如 --action goto:page_xxx")
-        if not any(page["id"] == target for page in project["pages"]):
-            raise DocumentError(f"goto 目标页面不存在：{target}。用 page list 查看页面 id")
+        action = {**action, "targetId": _resolve_page(project, str(target))}
     elif kind == "toggle":
         if not target:
             raise DocumentError("toggle 动作需要目标控件 id，例如 --action toggle:w_xxx")
-        if not _find_widget(project, target):
-            raise DocumentError(f"toggle 目标控件不存在：{target}")
+        action = {**action, "targetId": _resolve_widget(project, str(target))}
     elif kind == "url":
         if not action.get("url"):
             raise DocumentError("url 动作需要链接，例如 --action url:https://example.com")
     return action
+
+
+def _resolve_page(project: dict[str, Any], target: str) -> str:
+    return resolve_page_id(project, target, label="goto 目标页面")
+
+
+def _resolve_widget(project: dict[str, Any], target: str) -> str:
+    widgets = [
+        widget
+        for page in project.get("pages") or []
+        for widget in (page.get("widgets") or [])
+    ]
+    if any(widget.get("id") == target for widget in widgets):
+        return target
+    matches = [widget for widget in widgets if str(widget.get("name") or "").strip() == target]
+    if not matches:
+        matches = [widget for widget in widgets if str(widget.get("name") or "").strip().lower() == target.lower()]
+    if len(matches) == 1:
+        return str(matches[0]["id"])
+    if len(matches) > 1:
+        ids = "、".join(str(widget["id"]) for widget in matches)
+        raise DocumentError(f"toggle 目标控件名称不唯一：{target}（{ids}），请改用控件 id")
+    raise DocumentError(f"toggle 目标控件不存在：{target}。用 widget find 查看控件 id 或名称")
 
 
 def action_summary(action: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -119,11 +149,3 @@ def _normalize(kind: Any, target: Any, url: Any) -> dict[str, Any]:
     if not target:
         raise DocumentError(f"{name} 动作需要目标，例如 --action {name}:<id>")
     return {"type": name, "targetId": target}
-
-
-def _find_widget(project: dict[str, Any], widget_id: str) -> dict[str, Any] | None:
-    for page in project["pages"]:
-        for widget in page.get("widgets") or []:
-            if widget.get("id") == widget_id:
-                return widget
-    return None

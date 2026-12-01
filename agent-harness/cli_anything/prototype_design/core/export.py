@@ -11,7 +11,7 @@ import zipfile
 from collections.abc import Sequence
 from typing import Any
 
-from cli_anything.prototype_design.core.project import DocumentError
+from cli_anything.prototype_design.core.project import DocumentError, find_page, resolve_page_id
 from cli_anything.prototype_design.utils import browser as browser_tools
 from cli_anything.prototype_design.utils.node_backend import render_html
 
@@ -150,6 +150,71 @@ def export_png_zip(
     if only:
         result["only"] = [str(page.get("id")) for page in selected]
     return result
+
+
+def export_png_page(
+    project: dict[str, Any],
+    page: str,
+    output_path: str,
+    *,
+    overwrite: bool = False,
+    browser: str | None = None,
+    scale: float = 1,
+    timeout: float = 60,
+) -> dict[str, Any]:
+    """Screenshot one page straight to a PNG — no zip, one browser process.
+
+    ``export png --only`` still builds the whole bundle (index.html, per-page
+    html, manifest) and starts a browser per page; iterating on a single page
+    only needs the pixels.
+    """
+    output_path = os.path.abspath(output_path)
+    if os.path.exists(output_path) and not overwrite:
+        raise DocumentError(f"导出文件已存在，拒绝覆盖：{output_path}。需要覆盖时请加 --overwrite")
+    target = find_page(project, resolve_page_id(project, page))
+    if not target:
+        raise DocumentError(f"页面不存在：{page}")
+    engine = browser_tools.find_browser(browser)
+    single: dict[str, Any] = {
+        "name": f"{project.get('name') or '原型'} · {target.get('name') or ''}",
+        "tree": [],
+        "pages": [target],
+        "currentPageId": target["id"],
+    }
+    if isinstance(project.get("theme"), dict):
+        single["theme"] = project["theme"]
+    if isinstance(project.get("defaultStyles"), dict):
+        single["defaultStyles"] = project["defaultStyles"]
+    html = render_html(single, {"bare": True})
+    workdir = tempfile.mkdtemp(prefix="prototype-page-png-")
+    try:
+        html_path = os.path.join(workdir, "index.html")
+        _write_text(html_path, html)
+        directory = os.path.dirname(output_path)
+        if directory:
+            os.makedirs(directory, exist_ok=True)
+        browser_tools.screenshot(
+            engine,
+            html_path,
+            output_path,
+            int(target.get("width") or 1440),
+            int(target.get("height") or 900),
+            scale=scale,
+            timeout=timeout,
+        )
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+    return {
+        "output": output_path,
+        "bytes": os.path.getsize(output_path),
+        "format": "png",
+        "engine": engine,
+        "scale": scale,
+        "pageId": str(target["id"]),
+        "pageName": str(target.get("name") or ""),
+        "width": int(target.get("width") or 1440),
+        "height": int(target.get("height") or 900),
+    }
 
 
 def select_pages(project: dict[str, Any], only: Sequence[str] | None = None) -> list[dict[str, Any]]:

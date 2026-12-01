@@ -22,6 +22,7 @@ import unicodedata
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
+from cli_anything.prototype_design.core.style import camel_to_kebab, kebab_to_camel
 from cli_anything.prototype_design.utils.browser import dump_dom, find_browser
 from cli_anything.prototype_design.utils.node_backend import render_html
 
@@ -29,9 +30,13 @@ EMPTY_TEXT_TYPES = ("text", "button", "link", "tag")
 CONTAINER_TYPES = ("card", "container", "dialog", "messagebox", "html")
 INTERACTIVE_TYPES = frozenset({"button", "link", "input", "select", "tag"})
 LAYER_BASE_TYPES = frozenset({"table", "card", "container", "html"})
+# 小尺寸 icon 落在另一个控件的包围盒里是按钮/输入框的前缀图标，不是内容重叠。
+DECORATION_TYPES = frozenset({"icon"})
+DECORATION_MAX_SIZE = 48
 DEFAULT_HEADER_HEIGHT = 34
 DEFAULT_ROW_HEIGHT = 36
 DEFAULT_TABLE_FONT_SIZE = 13
+DEFAULT_TEXT_FONT_SIZE = 14
 TEXT_PADDING_VERTICAL = 8
 TEXT_LINE_HEIGHT = 1.5
 # 导出 CSS：table.export-table th/td 的 padding: 8px，横向吃掉两倍。
@@ -60,16 +65,145 @@ def table_required_height(props: dict[str, Any]) -> int:
     return int(header) + len(rows) * int(row_height) + 2
 
 
-def estimated_text_height(text: str, width: int, font_size: float) -> int:
-    """Approximate the rendered height of a text box (CJK 1em, Latin ≈0.55em)."""
+def estimated_text_height(
+    text: str,
+    width: int,
+    font_size: float,
+    *,
+    padding: float = TEXT_PADDING_VERTICAL,
+    line_height: float = TEXT_LINE_HEIGHT,
+) -> int:
+    """Approximate the rendered height of a text box (CJK 1em, Latin ≈0.55em).
+
+    ``padding`` is the vertical padding total and ``line_height`` the multiplier;
+    both default to the ``.w-text`` box model but a widget that sets
+    ``style.padding``/``style.lineHeight`` must be measured with its own values,
+    otherwise a deliberately compact label is reported as overflowing.
+    """
     if width <= 0 or font_size <= 0:
         return 0
     lines = 0
     for paragraph in str(text).split("\n"):
         visual = sum(font_size if unicodedata.east_asian_width(char) in "WF" else font_size * 0.55 for char in paragraph)
         lines += max(1, math.ceil(visual / width))
-    return round(lines * font_size * TEXT_LINE_HEIGHT + TEXT_PADDING_VERTICAL)
+    return round(lines * font_size * line_height + padding)
 
+
+def text_box_metrics(style: dict[str, Any] | None, font_size: float = DEFAULT_TEXT_FONT_SIZE) -> tuple[float, float]:
+    """``(verticalPadding, lineHeightMultiplier)`` read from a widget's style.
+
+    Falls back to the ``.w-text`` box model (4px top/bottom + 1.5 line height) when
+    the widget does not override it, so static estimates follow hand-tuned boxes.
+    """
+    style = style or {}
+    padding = _vertical_padding(style, font_size)
+    if padding is None:
+        padding = float(TEXT_PADDING_VERTICAL)
+    line_height = _line_height(style, font_size)
+    if line_height is None:
+        line_height = float(TEXT_LINE_HEIGHT)
+    return padding, line_height
+
+
+def _vertical_padding(style: dict[str, Any], font_size: float) -> float | None:
+    top = _length(_style_value(style, "paddingTop"), font_size)
+    bottom = _length(_style_value(style, "paddingBottom"), font_size)
+    if top is not None or bottom is not None:
+        return (top or 0.0) + (bottom or 0.0)
+    raw = _style_value(style, "padding")
+    if raw is None:
+        return None
+    parts = _length_list(raw, font_size)
+    if not parts:
+        return None
+    if len(parts) == 1:
+        return parts[0] * 2
+    if len(parts) >= 3:
+        return parts[0] + parts[2]
+    # 两值写法：上下 / 左右，纵向内边距是同一个值。
+    return parts[0] * 2
+
+
+def _line_height(style: dict[str, Any], font_size: float) -> float | None:
+    raw = _style_value(style, "lineHeight")
+    if raw is None:
+        return None
+    text = str(raw).strip().lower()
+    if not text or text in {"normal", "inherit", "initial", "unset", "auto"}:
+        return None
+    number = _length(raw, font_size)
+    if number is None or number <= 0:
+        return None
+    # 无单位是倍数；px/em 换算回倍数，估算器只用倍数。
+    if _has_unit(raw) and font_size > 0:
+        return number / font_size
+    return number
+
+
+def _style_value(style: dict[str, Any], key: str) -> Any:
+    """Look a CSS declaration up under its camelCase or kebab-case spelling."""
+    for candidate in (key, camel_to_kebab(key), kebab_to_camel(key)):
+        if candidate in style:
+            return style[candidate]
+    return None
+
+
+def _length(value: Any, font_size: float = DEFAULT_TEXT_FONT_SIZE) -> float | None:
+    """Parse a CSS length into px; ``None`` when it cannot be resolved."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    text = str(value).strip().lower()
+    if not text:
+        return None
+    match = re.match(r"^(-?\d+(?:\.\d+)?)\s*(px|em|rem|pt|%)?$", text)
+    if not match:
+        return None
+    number = float(match.group(1))
+    unit = match.group(2) or ""
+    if unit in {"em", "rem"}:
+        return number * font_size
+    if unit == "pt":
+        return number * 4 / 3
+    if unit == "%":
+        # 百分比内边距是相对宽度，静态估算无解：当作未设置，回退默认盒模型。
+        return None
+    return number
+
+
+def _length_list(value: Any, font_size: float = DEFAULT_TEXT_FONT_SIZE) -> list[float]:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return [float(value)]
+    parts: list[float] = []
+    for piece in str(value).split():
+        number = _length(piece, font_size)
+        if number is None:
+            return []
+        parts.append(number)
+    return parts
+
+
+def _has_unit(value: Any) -> bool:
+    if isinstance(value, (int, float)):
+        return False
+    return bool(re.search(r"[a-z%]", str(value).strip().lower()))
+
+
+def table_cell_padding(props: dict[str, Any] | None) -> float:
+    """Horizontal padding one cell eats on each side (``props.cellPadding``)."""
+    props = props or {}
+    raw = props.get("cellPadding")
+    if raw is None:
+        return float(TABLE_CELL_PADDING)
+    parts = _length_list(raw)
+    if not parts:
+        return float(TABLE_CELL_PADDING)
+    if len(parts) == 1:
+        return parts[0]
+    if len(parts) >= 3:
+        return (parts[1] + parts[3]) / 2
+    return parts[1]
 
 def validate_design(
     project: dict[str, Any],
@@ -136,8 +270,12 @@ def validate_design(
                 props = widget.get("props") or {}
                 text = str(props.get("text") or "")
                 if text.strip():
-                    font_size = float((widget.get("style") or {}).get("fontSize") or 14)
-                    needed = estimated_text_height(text, w, font_size)
+                    style = widget.get("style") or {}
+                    font_size = float(style.get("fontSize") or DEFAULT_TEXT_FONT_SIZE)
+                    padding, line_height = text_box_metrics(style, font_size)
+                    needed = estimated_text_height(
+                        text, w, font_size, padding=padding, line_height=line_height
+                    )
                     if needed > h:
                         over = needed - h
                         severity = "warning" if over <= TEXT_OVERFLOW_TOLERANCE else "error"
@@ -150,7 +288,8 @@ def validate_design(
                             page,
                             widget,
                             "text_overflow",
-                            f"文本约需 {needed}px 高（含 4px 上下内边距与 1.5 行高），当前 {h}px，{detail}",
+                            f"文本约需 {needed}px 高（含 {padding:g}px 上下内边距与 {line_height:g} 行高），"
+                            f"当前 {h}px，{detail}",
                             severity,
                         )
             if widget.get("type") == "table":
@@ -191,6 +330,14 @@ def validate_design(
                 if not (_is_content(first) and _is_content(second)):
                     continue
                 if first.get("id") in ignored_ids or second.get("id") in ignored_ids:
+                    continue
+                # 控件自己声明忽略重叠（装饰图标、刻意叠放的角标）。
+                if _ignores_overlap(first) or _ignores_overlap(second):
+                    ignored_overlaps += 1
+                    continue
+                # 小尺寸 icon 落在按钮/输入框包围盒内：它是图标，不是重叠内容。
+                if _is_decoration(first, second):
+                    ignored_overlaps += 1
                     continue
                 if ignore_containers and (first.get("type") in CONTAINER_TYPES or second.get("type") in CONTAINER_TYPES):
                     ignored_overlaps += 1
@@ -444,6 +591,7 @@ def _table_row_overflow(widget: dict[str, Any]) -> tuple[int, int, int, int] | N
         return None
     row_height = int(props.get("rowHeight") or DEFAULT_ROW_HEIGHT)
     font_size = float((widget.get("style") or {}).get("fontSize") or DEFAULT_TABLE_FONT_SIZE)
+    cell_padding = table_cell_padding(props)
     limit = row_height + 1
     worst: tuple[int, int, int, int] | None = None
     for row_index, row in enumerate(rows):
@@ -454,7 +602,7 @@ def _table_row_overflow(widget: dict[str, Any]) -> tuple[int, int, int, int] | N
             if not text.strip():
                 continue
             column_width = widths[column_index] if column_index < len(widths) else widths[-1]
-            usable = int(max(1.0, float(column_width) - TABLE_CELL_PADDING * 2))
+            usable = int(max(1.0, float(column_width) - cell_padding * 2))
             needed = estimated_text_height(text, usable, font_size)
             if needed > limit and (worst is None or needed > worst[0]):
                 worst = (needed, row_index, column_index, row_height)
@@ -535,6 +683,32 @@ def _is_containment(first: dict[str, Any], second: dict[str, Any]) -> bool:
     if first.get("type") in CONTAINER_TYPES and _contains(first, second):
         return True
     return second.get("type") in CONTAINER_TYPES and _contains(second, first)
+
+
+def _is_decoration(first: dict[str, Any], second: dict[str, Any]) -> bool:
+    """A small icon inside another widget's box is that widget's icon.
+
+    Building a search box as ``input`` + a separate ``icon`` widget is the only
+    way to get an icon into a field without ``props.icon``; the icon sits fully
+    inside the input's bounding box, which is decoration, not an overlap.
+    """
+    for inner, outer in ((first, second), (second, first)):
+        if inner.get("type") not in DECORATION_TYPES:
+            continue
+        width, height = int(inner.get("width") or 0), int(inner.get("height") or 0)
+        if width <= 0 or height <= 0:
+            continue
+        if width > DECORATION_MAX_SIZE or height > DECORATION_MAX_SIZE:
+            continue
+        if _contains(outer, inner):
+            return True
+    return False
+
+
+def _ignores_overlap(widget: dict[str, Any]) -> bool:
+    """``ignoreOverlap`` on the widget or in its props opts out of overlap checks."""
+    props = widget.get("props") or {}
+    return bool(widget.get("ignoreOverlap") or props.get("ignoreOverlap"))
 
 
 def _is_content(widget: dict[str, Any]) -> bool:

@@ -3,7 +3,7 @@ import { arrowGeometry } from './arrow.js'
 import { renderIconSvg, resolveIconName } from './icons.js'
 import { PROJECT_SCRIPT_ID, stringifyProjectDocument } from './projectFile.js'
 import { styleToCssText } from './style.js'
-import { sanitizeHtmlContent } from './htmlContent.js'
+import { sanitizeHtmlContent, scopeHtmlContent, htmlScopeToken } from './htmlContent.js'
 
 // 各类型的渲染盒模型（agent 在 CLI 里看不到 CSS，只能靠这张表算文字高度）。
 // 所有值都来自本文件与 WidgetView.vue 的真实渲染，改渲染时必须同步这里。
@@ -11,7 +11,7 @@ export const WIDGET_BOX_MODELS = {
   text: { padding: '4px 0', lineHeight: 1.5, note: 'props.verticalAlign 支持 top/middle/bottom，文字换行不裁切' },
   button: { padding: '0 8px', lineHeight: 1.5 },
   card: { padding: '12px', gap: '8px', note: 'title 与 content 都为 "" 时不渲染任何文字' },
-  table: { padding: '0', lineHeight: 1.5, note: 'autoHeight 会撑高容器，headerHeight/rowHeight 参与计算' },
+  table: { padding: '0', lineHeight: 1.5, note: 'autoHeight 会撑高容器，headerHeight/rowHeight 参与计算；props.variant=bordered|plain|zebra 控制描边方式' },
   tabs: { padding: '0', headerHeight: 40, bodyPadding: '12px' },
   alert: { padding: '8px 12px' },
   message: { padding: '12px 16px' },
@@ -23,7 +23,7 @@ export const WIDGET_BOX_MODELS = {
   tag: { padding: '0 10px' },
   progress: { padding: '0' },
   container: { padding: '0' },
-  html: { padding: '0', note: '用户手写的静态 HTML/CSS 原样渲染；script 与 on* 事件被剥离，内容溢出按 style.overflow 处理' }
+  html: { padding: '0', note: '用户手写的静态 HTML/CSS 原样渲染；script 与 on* 事件被剥离，props.scope=true 时 <style> 自动加作用域；CLI 的 --auto-height 会实测内容高度' }
 }
 
 export const ACTION_TYPES = ['goto', 'toggle', 'back', 'url']
@@ -40,25 +40,35 @@ export const THEME_VARS = {
   surface: '--fb-surface',
   border: '--fb-border',
   radius: '--fb-radius',
-  font: '--fb-font'
+  font: '--fb-font',
+  // 组件级令牌：按钮与表单控件各自的圆角，以及控件的默认高度（CLI 新建控件时读取）。
+  buttonRadius: '--fb-button-radius',
+  controlRadius: '--fb-control-radius',
+  buttonHeight: '--fb-button-height',
+  controlHeight: '--fb-control-height'
 }
 
-const THEME_LENGTH_TOKENS = new Set(['radius', 'font'])
+const THEME_LENGTH_TOKENS = new Set(['radius', 'font', 'buttonRadius', 'controlRadius', 'buttonHeight', 'controlHeight'])
 
 /** project.theme → `--fb-x:value;--fb-y:value`（空值跳过，缺省不注入）。 */
 export function themeCssVariables(theme) {
-  if (!theme || typeof theme !== 'object') return ''
-  return Object.entries(THEME_VARS)
-    .map(([key, cssVar]) => {
-      const raw = theme[key]
-      if (raw === null || raw === undefined) return ''
-      const value = String(raw).trim()
-      if (!value) return ''
-      if (THEME_LENGTH_TOKENS.has(key) && /^-?\d+(?:\.\d+)?$/.test(value)) return `${cssVar}:${value}px`
-      return `${cssVar}:${value}`
-    })
-    .filter(Boolean)
+  return Object.entries(themeStyleObject(theme))
+    .map(([cssVar, value]) => `${cssVar}:${value}`)
     .join(';')
+}
+
+/** project.theme → Vue style 对象（画布用），与 themeCssVariables 共用同一份映射。 */
+export function themeStyleObject(theme) {
+  if (!theme || typeof theme !== 'object') return {}
+  const out = {}
+  for (const [key, cssVar] of Object.entries(THEME_VARS)) {
+    const raw = theme[key]
+    if (raw === null || raw === undefined) continue
+    const value = String(raw).trim()
+    if (!value) continue
+    out[cssVar] = THEME_LENGTH_TOKENS.has(key) && /^-?\d+(?:\.\d+)?$/.test(value) ? `${value}px` : value
+  }
+  return out
 }
 
 // ---- 表单态：state / help / error（画布与导出共用） ----
@@ -110,6 +120,44 @@ export function normalizeAction(widget) {
   return { type, targetId, url }
 }
 
+// ---- 内联图标：renderIconSvg 出的是 100% 宽高的 svg，尺寸由外层盒子定 ----
+export const INLINE_ICON_STYLE = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  width: '1em',
+  height: '1em',
+  flex: '0 0 auto'
+}
+
+/** 按钮/输入框/标签里的图标 HTML（画布用 INLINE_ICON_STYLE + renderIconSvg）。 */
+export function renderInlineIcon(name, style = '') {
+  const icon = String(name || '').trim()
+  if (!icon) return ''
+  return `<span class="w-inline-icon" aria-hidden="true" style="display:inline-flex;align-items:center;justify-content:center;width:1em;height:1em;flex:0 0 auto;${style}">${renderIconSvg(icon)}</span>`
+}
+
+// ---- 表格外观：variant 决定描边方式，其余 props 微调颜色/内边距/表头底色 ----
+export const TABLE_VARIANTS = ['bordered', 'plain', 'zebra']
+
+export function tableVariant(props = {}) {
+  const raw = String(props.variant || '').trim().toLowerCase()
+  return TABLE_VARIANTS.includes(raw) ? raw : 'bordered'
+}
+
+/** variant/颜色/内边距 → 控件盒子上的 CSS 变量（表头底色与描边不用重写 CSS）。 */
+function tableCellVars(props = {}) {
+  const vars = []
+  if (props.borderColor) vars.push(`--tb-border:${props.borderColor}`)
+  if (props.headerBackground === '') vars.push('--tb-header-bg:transparent')
+  else if (props.headerBackground) vars.push(`--tb-header-bg:${props.headerBackground}`)
+  if (props.cellPadding !== undefined && props.cellPadding !== null && props.cellPadding !== '') {
+    const pad = typeof props.cellPadding === 'number' ? `${props.cellPadding}px` : String(props.cellPadding)
+    vars.push(`--tb-pad:${pad}`)
+  }
+  return vars.join(';')
+}
+
 function fieldDisabledAttr(props, state) {
   return state === 'disabled' || props.disabled === true ? ' disabled' : ''
 }
@@ -119,21 +167,36 @@ function fieldReadonlyAttr(props, state) {
 }
 
 // 控件自身的 style：widget style 在前（保证 --style 永远生效），表单态颜色在后（state 是显式语义）。
-function fieldControlCss(w, state) {
+function fieldControlCss(w, state, extra = '') {
   // 外层 .w-field 承担 x/y/width/height；内层真实控件必须填满它，否则会缩成浏览器默认尺寸。
   const fill = 'width:100%;height:100%;box-sizing:border-box'
-  return [fill, styleToCssText(w.style || {}), styleToCssText(fieldStateStyle(state))].filter(Boolean).join(';')
+  return [fill, extra, styleToCssText(w.style || {}), styleToCssText(fieldStateStyle(state))].filter(Boolean).join(';')
 }
 
-// 表单控件包一层定位盒子：真实 input/textarea/select 是叶子元素，提示文案只能挂在包层里。
+/** props.icon / props.suffixIcon 占住的位置：内边距写在 widget style 之前，--style padding 仍能覆盖。 */
+function fieldIconPadding(props = {}) {
+  const parts = []
+  if (String(props.icon || '').trim()) parts.push('padding-left:32px')
+  if (String(props.suffixIcon || '').trim()) parts.push('padding-right:32px')
+  return parts.join(';')
+}
+
+function fieldIconHtml(name, side) {
+  const icon = String(name || '').trim()
+  if (!icon) return ''
+  const side_ = side === 'left' ? 'left:10px' : 'right:10px'
+  return `<span class="w-field-icon" aria-hidden="true" style="position:absolute;top:50%;transform:translateY(-50%);${side_};display:flex;align-items:center;justify-content:center;width:1em;height:1em;color:var(--fb-muted,#909399);pointer-events:none;">${renderIconSvg(icon)}</span>`
+}
+
+// 表单控件包一层定位盒子：真实 input/textarea/select 是叶子元素，提示文案与图标只能挂在包层里。
 // 提示文案用 top:100% 绝对定位，不参与盒模型；包层仅在需要显示提示时放开 overflow。
-function renderFieldWidget(w, boxStyle, controlHtml) {
+function renderFieldWidget(w, boxStyle, controlHtml, iconsHtml = '') {
   const hint = fieldHint(w.props || {})
   const root = `${boxStyle};overflow:${hint ? 'visible' : 'hidden'}`
   const hintHtml = hint
     ? `<div class="w-field-hint" style="position:absolute;top:100%;left:0;margin-top:2px;font-size:11px;line-height:1.4;color:${hint.color};max-width:100%;white-space:pre-wrap;word-break:break-word;">${escapeHtml(hint.text)}</div>`
     : ''
-  return `<div class="w-field" style="${root}">${controlHtml}${hintHtml}</div>`
+  return `<div class="w-field" style="${root}">${iconsHtml}${controlHtml}${hintHtml}</div>`
 }
 
 // ---- 表格 rowActions ----
@@ -253,13 +316,18 @@ export function buildExportHtml(project, options = {}) {
         return `<div class="w-arrow" style="${style};color:${escapeAttr(w.style?.color || '#303133')}">${renderArrowSvg(w)}</div>`
       case 'icon':
         return `<div class="w-icon" data-icon="${resolveIconName(props.icon)}" style="${style};display:flex;align-items:center;justify-content:center;color:${escapeAttr(w.style?.color || '#409eff')}">${renderIconSvg(props.icon)}</div>`
-      case 'button':
-        return `<button class="w-btn" style="${style}">${text || '按钮'}</button>`
+      case 'button': {
+        // props.icon 让图标真的在按钮里（以前只能叠一个 icon 控件，还被重叠检查抓）。
+        const icon = renderInlineIcon(props.icon)
+        const label = text || '按钮'
+        const body = icon ? (props.iconPosition === 'right' ? `${label}${icon}` : `${icon}${label}`) : label
+        return `<button class="w-btn" style="${style};display:inline-flex;align-items:center;justify-content:center;gap:6px;">${body}</button>`
+      }
       case 'input': {
         // 表单态：error/success 只改边框色，disabled/readonly 另有灰底；提示文案绝对定位在框下方。
         const state = resolveFieldState(props)
-        const control = `<input class="w-input w-field-control" style="${fieldControlCss(w, state)}" placeholder="${escapeAttr(props.placeholder || '请输入')}" value="${escapeAttr(props.value || '')}"${fieldDisabledAttr(props, state)}${fieldReadonlyAttr(props, state)} />`
-        return renderFieldWidget(w, box, control)
+        const control = `<input class="w-input w-field-control" style="${fieldControlCss(w, state, fieldIconPadding(props))}" placeholder="${escapeAttr(props.placeholder || '请输入')}" value="${escapeAttr(props.value || '')}"${fieldDisabledAttr(props, state)}${fieldReadonlyAttr(props, state)} />`
+        return renderFieldWidget(w, box, control, `${fieldIconHtml(props.icon, 'left')}${fieldIconHtml(props.suffixIcon, 'right')}`)
       }
       case 'textarea': {
         const state = resolveFieldState(props)
@@ -289,8 +357,8 @@ export function buildExportHtml(project, options = {}) {
         const optionsHtml = selectOptions
           .map((option, index) => `<option${index === selectedIndex ? ' selected' : ''}>${escapeHtml(option)}</option>`)
           .join('')
-        const control = `<select class="w-select w-field-control" style="${fieldControlCss(w, state)}"${fieldDisabledAttr(props, state)}>${placeholderHtml}${optionsHtml}</select>`
-        return renderFieldWidget(w, box, control)
+        const control = `<select class="w-select w-field-control" style="${fieldControlCss(w, state, fieldIconPadding({ icon: props.icon }))}"${fieldDisabledAttr(props, state)}>${placeholderHtml}${optionsHtml}</select>`
+        return renderFieldWidget(w, box, control, fieldIconHtml(props.icon, 'left'))
       }
       case 'checkbox':
         return `<label class="w-check" style="${style};display:flex;align-items:center;gap:6px;"><input type="checkbox" ${w.props?.checked ? 'checked' : ''} /> ${text || '复选框'}</label>`
@@ -307,7 +375,7 @@ export function buildExportHtml(project, options = {}) {
           danger: ['#fef0f0', '#f56c6c', '#fde2e2'],
           info: ['#f4f4f5', '#909399', '#e9e9eb']
         }[props.variant || 'default'] || ['#ecf5ff', '#409eff', '#d9ecff']
-        return `<span class="w-tag" style="display:inline-flex;align-items:center;justify-content:center;padding:0 10px;background:${tagColors[0]};color:${tagColors[1]};border:1px solid ${tagColors[2]};${style}">${text || '标签'}</span>`
+        return `<span class="w-tag" style="display:inline-flex;align-items:center;justify-content:center;gap:4px;padding:0 10px;background:${tagColors[0]};color:${tagColors[1]};border:1px solid ${tagColors[2]};${style}">${renderInlineIcon(props.icon)}${text || '标签'}</span>`
       }
       case 'divider':
         return `<hr class="w-divider" style="${style};border:none;border-top:1px solid #e5e7eb;height:0;margin:0;" />`
@@ -354,9 +422,14 @@ export function buildExportHtml(project, options = {}) {
         return `<div class="w-steps" style="${style};display:flex;gap:12px;">${(props.items || []).map((item, i) => `<div style="flex:1;color:${i <= Number(props.active) ? '#409eff' : '#909399'}"><div style="border-bottom:2px solid currentColor;padding-bottom:8px;margin-bottom:8px;">${i + 1}</div>${escapeHtml(item)}</div>`).join('')}</div>`
       case 'container':
         return `<div class="w-container" style="${style};background:${w.style?.background || '#fafafa'};border:1px dashed #d1d5db;border-radius:4px;"></div>`
-      case 'html':
+      case 'html': {
         // 用户手写的 HTML 片段：与画布共用同一份净化规则，内联注入，所见即所得。
-        return `<div class="w-html" style="${style};display:block;white-space:normal;">${sanitizeHtmlContent(props.html ?? '')}</div>`
+        // props.scope=true 时 <style> 选择器自动挂到本控件的 data-html-scope 上，多控件不互污染。
+        const scopeToken = props.scope === true ? htmlScopeToken(w.id) : ''
+        const content = scopeToken ? scopeHtmlContent(props.html ?? '', scopeToken) : sanitizeHtmlContent(props.html ?? '')
+        const scopeAttr = scopeToken ? ` data-html-scope="${escapeAttr(scopeToken)}"` : ''
+        return `<div class="w-html"${scopeAttr} style="${style};display:block;white-space:normal;">${content}</div>`
+      }
       default:
         return `<div style="${style}">${text || type}</div>`
     }
@@ -461,8 +534,8 @@ export function buildExportHtml(project, options = {}) {
     .w-pagination button { border:0; border-radius:4px; padding:6px 10px; color:#606266; background:#f4f4f5; cursor:pointer; }
     .w-pagination button.on { background:#409eff; color:white; }
     .w-text { line-height:1.5; padding:4px 0; }
-    .w-btn { border: 1px solid var(--fb-primary, #409eff); background: var(--fb-primary, #409eff); color: #fff; border-radius: var(--fb-radius, 4px); cursor: pointer; }
-    .w-input, .w-textarea, .w-select { border: 1px solid var(--fb-border, #dcdfe6); border-radius: var(--fb-radius, 4px); padding: 0 12px; width: 100%; height: 100%; font: inherit; font-size: var(--fb-font, 14px); }
+    .w-btn { border: 1px solid var(--fb-primary, #409eff); background: var(--fb-primary, #409eff); color: #fff; border-radius: var(--fb-button-radius, var(--fb-radius, 4px)); cursor: pointer; }
+    .w-input, .w-textarea, .w-select { border: 1px solid var(--fb-border, #dcdfe6); border-radius: var(--fb-control-radius, var(--fb-radius, 4px)); padding: 0 12px; width: 100%; height: 100%; font: inherit; font-size: var(--fb-font, 14px); }
     .w-textarea { padding: 8px 12px; resize: none; }
     /* 表格单元格 link 与 rowActions：小号蓝色文字按钮，动作由导出脚本事件委托处理。 */
     .cell-link { color: var(--fb-primary, #2563eb); text-decoration: none; cursor: pointer; }
@@ -477,8 +550,14 @@ export function buildExportHtml(project, options = {}) {
     .sw.on { background: #409eff; }
     .sw.on::after { left: 22px; }
     table.export-table { width: 100%; height: 100%; table-layout:fixed; border-collapse: collapse; font-size: 13px; }
-    table.export-table th, table.export-table td { border: 1px solid #e5e7eb; padding: 8px; text-align: left; }
-    table.export-table th { background: #f9fafb; }
+    table.export-table th, table.export-table td { border: 1px solid var(--tb-border, #e5e7eb); padding: var(--tb-pad, 8px); text-align: left; }
+    table.export-table th { background: var(--tb-header-bg, #f9fafb); }
+    /* variant=plain/zebra：只留行分隔线（现代数据表），没有竖线也没有外框。 */
+    table.export-table.v-plain th, table.export-table.v-plain td,
+    table.export-table.v-zebra th, table.export-table.v-zebra td { border: 0; border-bottom: 1px solid var(--tb-border, #e5e7eb); }
+    table.export-table.v-plain th, table.export-table.v-zebra th { background: var(--tb-header-bg, transparent); }
+    table.export-table.v-zebra tbody tr:nth-child(even) td { background: var(--tb-zebra, #f9fafb); }
+    table.export-table.row-divider-off th, table.export-table.row-divider-off td { border-bottom: 0; }
     /* 窄视口下让画布整体缩放而不是从右侧切掉内容；仅当窗口装不下时生效。 */
     @media (max-width: 1520px) {
       .page-panel.active .page-stage { zoom: var(--stage-zoom, 1); }
@@ -726,8 +805,14 @@ function renderTable(w, style) {
   const headerHeight = Number(w.props?.headerHeight) || 34
   const declared = Number(w.height) || 0
   const needed = headerHeight + rows.length * rowHeight + 2
-  const finalStyle = w.props?.autoHeight === false || needed <= declared ? style : `${style};height:${needed}px`
-  return `<div style="${finalStyle}"><table class="export-table"><colgroup>${cols}</colgroup><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`
+  const declaredStyle = w.props?.autoHeight === false || needed <= declared ? style : `${style};height:${needed}px`
+  // 外观：variant 控制描边（bordered/plain/zebra），颜色/内边距走 --tb-* 变量。
+  const variant = tableVariant(w.props)
+  const classes = ['export-table']
+  if (variant !== 'bordered') classes.push(`v-${variant}`)
+  if (w.props?.rowDivider === false) classes.push('row-divider-off')
+  const finalStyle = [tableCellVars(w.props), declaredStyle].filter(Boolean).join(';')
+  return `<div style="${finalStyle}"><table class="${classes.join(' ')}"><colgroup>${cols}</colgroup><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`
 }
 
 export function feedbackColors(variant) {
