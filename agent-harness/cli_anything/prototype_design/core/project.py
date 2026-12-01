@@ -12,9 +12,13 @@ import os
 import re
 import secrets
 import time
-from typing import Any
+from typing import Any, Sequence
 
 DOCUMENT_KEYS = ("name", "tree", "pages", "currentPageId")
+# 可选顶层字段：缺失时不自动补，存在时原样保留（不认识的子键也不丢）。
+OPTIONAL_DOCUMENT_KEYS = ("theme",)
+# 侧栏（nav_）/ 顶栏（topbar_）的 chrome 控件前缀，scaffold admin 与 sync-chrome 共享。
+CHROME_PREFIXES = ("nav_", "topbar_")
 DEFAULT_PAGE_SIZE = {"width": 1440, "height": 900}
 MIN_PAGE_WIDTH = 320
 MIN_PAGE_HEIGHT = 240
@@ -151,12 +155,38 @@ def validate_project(data: Any, source: str = "<memory>") -> dict[str, Any]:
         if current not in page_ids:
             raise DocumentError(f"currentPageId 不在 pages 中：{current}")
     _validate_tree(tree, set(page_ids), source, seen=set())
-    return {
+    document: dict[str, Any] = {
         "name": name,
         "tree": tree,
         "pages": pages,
         "currentPageId": current,
     }
+    if "theme" in data:
+        theme = data["theme"]
+        # theme 是可选的：null 视为没写；写了就必须是对象，且全部字段原样保留。
+        if theme is not None:
+            if not isinstance(theme, dict):
+                raise DocumentError(f"theme 必须是键值对象：{source}")
+            document["theme"] = theme
+    return document
+
+
+def set_theme(project: dict[str, Any], values: dict[str, Any]) -> dict[str, Any]:
+    """浅合并设计令牌，数字/字符串原样保存（导出层负责补 px）。"""
+    if not isinstance(values, dict):
+        raise DocumentError("theme 必须是键值对象，例如 {\"primary\": \"#2563eb\"}")
+    existing = project.get("theme")
+    theme: dict[str, Any] = dict(existing) if isinstance(existing, dict) else {}
+    changed: list[str] = []
+    for key, value in values.items():
+        name = str(key)
+        if name not in theme or theme[name] != value:
+            changed.append(name)
+        theme[name] = value
+    if not theme:
+        return {"theme": {}, "changed": changed}
+    project["theme"] = theme
+    return {"theme": dict(theme), "changed": changed}
 
 
 def project_info(project: dict[str, Any]) -> dict[str, Any]:
@@ -307,6 +337,7 @@ def delete_page(project: dict[str, Any], page_id: str, *, allow_empty: bool = Fa
         "deletedPage": {"id": page["id"], "name": page["name"], "widgetCount": len(page.get("widgets") or [])},
         "currentPageId": project["currentPageId"],
         "empty": not remaining,
+        "danglingActions": _clear_dangling_actions(project),
     }
 
 
@@ -419,7 +450,134 @@ def delete_node(project: dict[str, Any], node_id: str, *, allow_empty: bool = Fa
         "created": None,
         "empty": not project["pages"],
         "pageCount": len(project["pages"]),
+        "danglingActions": _clear_dangling_actions(project),
     }
+
+
+def sync_chrome(
+    project: dict[str, Any],
+    source_page_id: str,
+    targets: str | Sequence[str] = "all",
+    *,
+    page_ids: Sequence[str] | str | None = None,
+) -> dict[str, Any]:
+    """Copy the source page's sidebar/topbar to other pages (a poor man's master page).
+
+    Only ``nav_``/``topbar_`` widgets travel. Each target page first drops the
+    chrome it already has, so re-running the sync is idempotent, then receives
+    copies with fresh (prefix-preserving) ids; ``goto:<source>`` is rewritten to
+    the target page itself and ``toggle`` targets inside the chrome are remapped.
+    """
+    source = find_page(project, source_page_id)
+    if not source:
+        raise DocumentError(f"页面不存在：{source_page_id}")
+    targets_ids = _sync_target_ids(project, source_page_id, targets, page_ids)
+    chrome = [widget for widget in source.get("widgets") or [] if _is_chrome(widget)]
+    pages: list[dict[str, Any]] = []
+    total = 0
+    for target_id in targets_ids:
+        page = find_page(project, target_id)
+        if not page:
+            raise DocumentError(f"页面不存在：{target_id}")
+        copies: list[dict[str, Any]] = []
+        id_map: dict[str, str] = {}
+        for widget in chrome:
+            clone = json.loads(json.dumps(widget))
+            old_id = clone.get("id")
+            clone["id"] = _chrome_id(str(old_id or "w_x"))
+            if old_id:
+                id_map[str(old_id)] = clone["id"]
+            copies.append(clone)
+        for clone in copies:
+            action = clone.get("action")
+            if not isinstance(action, dict):
+                continue
+            # 导航 goto 必须保持原样：侧栏的「首页」指向母版页，复制到其它页后仍应指向母版；
+            # 改成目标页自身会让每页的首页链接都失效。只有副本内部的 toggle 需要重映射。
+            if action.get("type") == "toggle" and action.get("targetId") in id_map:
+                action["targetId"] = id_map[str(action["targetId"])]
+        kept: list[dict[str, Any]] = []
+        slot: int | None = None
+        removed = 0
+        for widget in page.get("widgets") or []:
+            if _is_chrome(widget):
+                removed += 1
+                if slot is None:
+                    slot = len(kept)
+                continue
+            kept.append(widget)
+        insert_at = slot if slot is not None else 0
+        page["widgets"] = kept[:insert_at] + copies + kept[insert_at:]
+        total += len(copies)
+        pages.append({"pageId": page["id"], "removed": removed, "copied": len(copies)})
+    return {"source": source_page_id, "pages": pages, "totalCopied": total}
+
+
+def _sync_target_ids(
+    project: dict[str, Any],
+    source_page_id: str,
+    targets: str | Sequence[str] | None,
+    page_ids: Sequence[str] | str | None,
+) -> list[str]:
+    wanted: list[str] = []
+    if page_ids:
+        wanted = _split_ids(page_ids)
+    else:
+        wanted = _split_ids(targets)
+    if not wanted:
+        return [page["id"] for page in project["pages"] if page["id"] != source_page_id]
+    resolved: list[str] = []
+    for page_id in wanted:
+        if not find_page(project, page_id):
+            raise DocumentError(f"页面不存在：{page_id}")
+        if page_id not in resolved:
+            resolved.append(page_id)
+    return resolved
+
+
+def _split_ids(value: str | Sequence[str] | None) -> list[str]:
+    """Accept "all", "a,b", or a list/tuple of page ids from the CLI."""
+    if value is None:
+        return []
+    parts = [value] if isinstance(value, str) else [str(item) for item in value]
+    ids: list[str] = []
+    for part in parts:
+        for piece in str(part).split(","):
+            piece = piece.strip()
+            if not piece or piece.lower() == "all":
+                continue
+            if piece not in ids:
+                ids.append(piece)
+    return ids
+
+
+def _is_chrome(widget: dict[str, Any]) -> bool:
+    widget_id = str(widget.get("id") or "")
+    return widget_id.startswith(CHROME_PREFIXES)
+
+
+def _chrome_id(widget_id: str) -> str:
+    """Fresh id that keeps the nav_/topbar_ prefix so the next sync still finds it."""
+    prefix = "nav" if widget_id.startswith("nav_") else "topbar"
+    return new_id(prefix)
+
+
+def _clear_dangling_actions(project: dict[str, Any]) -> list[dict[str, Any]]:
+    """Drop goto/toggle actions whose target is gone; return a snapshot of what went."""
+    from cli_anything.prototype_design.core.actions import dangling_actions
+
+    broken = dangling_actions(project)
+    if not broken:
+        return []
+    doomed = {(row.get("pageId"), row.get("widgetId")) for row in broken}
+    removed: list[dict[str, Any]] = []
+    for page in project["pages"]:
+        for widget in page.get("widgets") or []:
+            if (page.get("id"), widget.get("id")) not in doomed:
+                continue
+            action = widget.pop("action", None)
+            removed.append({"pageId": page.get("id"), "widgetId": widget.get("id"), "action": action})
+    return removed
 
 
 def find_node(nodes: list[dict[str, Any]], node_id: str) -> dict[str, Any] | None:

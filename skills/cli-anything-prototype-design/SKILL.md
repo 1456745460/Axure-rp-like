@@ -1,6 +1,6 @@
 ---
 name: cli-anything-prototype-design
-description: Drive the Axure-like prototype editor from the terminal. Use when an agent must create pages and folders, place or batch-upsert Element Plus widgets, scaffold admin pages, wire click actions (goto/toggle), validate geometry, duplicate pages, or export offline HTML and per-page PNG .zip bundles without opening the GUI. 中文触发：建页面、放控件、批量写入、页面复制、原型校验、导出离线 HTML、导出 PNG 压缩包。Standalone project JSON; never writes the app database.
+description: Drive the Axure-like prototype editor from the terminal. Use when an agent must create pages and folders, place or batch-upsert Element Plus widgets, scaffold admin pages (nav icons / goto / breadcrumb / user, stats notes, table rowActions, form states, empty-loading-error blocks), define project theme tokens, sync master chrome across pages, wire click actions (goto/toggle), validate geometry and real rendered overflow, or export offline HTML and per-page PNG .zip bundles without opening the GUI. 中文触发：建页面、放控件、批量写入、页面复制、原型校验、导出离线 HTML、导出 PNG 压缩包。Standalone project JSON; never writes the app database.
 ---
 
 # cli-anything-prototype-design
@@ -9,11 +9,12 @@ description: Drive the Axure-like prototype editor from the terminal. Use when a
 
 ## 什么时候用
 
-- 从零搭后台原型：多页目录、侧栏 + 顶栏、指标卡、筛选 + 表格 + 分页、表单。
-- 批量改已有项目 JSON：`widget batch` 一次写入几百个控件。
-- 给按钮/卡片加点击跳转、弹层显隐，让导出的 HTML 真的可点。
-- 交付离线 HTML，或每页一张 PNG 的 `.zip`（镜像页面目录树）。
-- 在交付前做机器可读校验（越界、表格裁切、文本溢出、重叠）。
+- 从零搭后台原型：多页目录、侧栏 + 顶栏、母版同步、指标卡、带行操作的表格、表单态、空/加载/错误状态。
+- 批量改已有项目 JSON：`widget batch` 一次写入几百个控件，`--prune` 清理改结构后的旧控件。
+- 给按钮/卡片/表格行加点击跳转、弹层显隐，让导出的 HTML 真的可点。
+- 用 `project theme` 定一套颜色/圆角/字号，6 页共享同一套设计令牌。
+- 交付离线 HTML，或每页一张 PNG 的 `.zip`（镜像页面目录树；迭代时 `--only` 只重截改动页）。
+- 在交付前做机器可读校验（越界、表格裁切、单元格折行、悬空 action、文本溢出、重叠，以及无头浏览器实测的 `--render` 溢出）。
 
 不要用它：改编辑器自己的 SQLite（`data/prototype.db` / Mac 应用库）、操作 GUI、或把它当 HTML 渲染器（渲染只有 `src/utils/exportHtml.js` 一份）。
 
@@ -40,12 +41,13 @@ python3 -m cli_anything.prototype_design --version
 **文档结构**（与编辑器保存的 JSON 完全同形）：
 
 ```json
-{ "name": "管理端", "tree": [ ... ], "pages": [ ... ], "currentPageId": "page_x" }
+{ "name": "管理端", "tree": [ ... ], "pages": [ ... ], "currentPageId": "page_x", "theme": { "primary": "#2563eb", "radius": 10 } }
 ```
 
 - `page`：`id`（`page_*`）、`name`、`width`、`height`、`widgets`。
 - `tree` 节点：`id`（`node_*`）、`type`（`page`/`folder`）、`label`、`children`；page 节点另有 `pageId`。
 - `widget`：`id`、`type`、`name`、`x`、`y`、`width`、`height`、`zIndex`、`props`、`style`，可选 `action`。
+- `theme`（可选）：design tokens，导出为 `:root{--fb-*}`（见「主题」）。
 - 默认页面 **1440×900**，最小 320×240。
 
 **id 规则**
@@ -66,8 +68,8 @@ python3 -m cli_anything.prototype_design --version
 1. `project new` / `project open` → 拿 `projectPath`。
 2. `tree list` / `page list` 摸清 page id 与 node id（不要手抄相似 id）。
 3. `scaffold admin` 搭骨架，再用 `scaffold stats|table|form` 或 `widget batch` 填内容。
-4. 加交互：`--action goto:...` / `toggle:...`；需要第二页时 `page duplicate` 或 `page add`。
-5. `validate --overlap` → `export html` / `export png`，检查每个结果的 `projectPath`。
+4. 加交互：`--action goto:...` / `toggle:...`；需要第二页时 `page duplicate` 或 `page add`。多页共用侧栏/顶栏用 `scaffold admin --nav-goto ...` + `project sync-chrome --from <母版页>`，别每页重建。
+5. `validate --overlap --render` → `export html` / `export png --only PAGE_ID`，检查每个结果的 `projectPath`。
 
 ## 快速开始
 
@@ -113,6 +115,8 @@ $CLI --json --project app.json export png app.zip --overwrite
 | `project open PATH` | 打开 JSON，或本工具/编辑器导出的 HTML（写回同目录 `.json`）。返回 `path` / `projectPath`；HTML 来源另有 `sourcePath` / `note` |
 | `project save` | 手动写盘（一次性命令成功后本来就会自动保存） |
 | `project info` | 返回 `project`（`name/pageCount/currentPageId/currentPageName/pages`）与 `path` |
+| `project theme --set primary=#2563eb --set radius=10 [--show]` | 写项目主题令牌（`theme` 字段）；导出注入 `:root{--fb-*}`，控件 `--style` 可直接写 `var(--fb-primary)` |
+| `project sync-chrome --from PAGE_ID [--to all\|PAGE_ID(可重复)]` | 母版同步：把源页 `nav_`/`topbar_` 前缀控件复制到其它页（先删同前缀再插入新 id 副本） |
 
 ### page
 
@@ -127,6 +131,8 @@ $CLI --json --project app.json export png app.zip --overwrite
 | `page delete PAGE_ID [--allow-empty]` | 删页并移除 tree 节点；最后一页默认拒绝 |
 | `page resize PAGE_ID [--width] [--height]` | 改画布尺寸，返回 `outOfBounds`（超出新画布的控件 id） |
 | `page clear PAGE_ID` | 清空该页全部控件（重建前用，免逐条 remove） |
+| `page replace PAGE_ID --file PATH\|-` | 原子重建：清空整页 → 应用同一份 batch ops；任一 op 失败整页回滚 |
+| `page delete PAGE_ID` | 同时清理指向该页的 `goto` 与被删控件的 `toggle`，返回 `danglingActions` |
 
 ### tree
 
@@ -149,19 +155,19 @@ $CLI --json --project app.json export png app.zip --overwrite
 | `widget types [--with-defaults]` | 34 种控件；每个带 `box` 盒模型；`--with-defaults` 再加 `defaultProps/defaultSize/defaultStyle` |
 | `widget icons [--search T]` | 293 个 Element Plus 图标名，`--search` 不区分大小写 |
 | `widget styles` | style 契约：`blocked` / `unitless` / 数字补 px 规则 |
-| `widget add TYPE [--x X] [--y Y] [--width W] [--height H] [--id ID] [--centered] [--set k=v] [--style k=v] [--action SPEC]` | 放置控件；默认尺寸来自组件库，位置自动夹进画布 |
+| `widget add TYPE [--x X] [--y Y] [--width W] [--height H] [--id ID] [--centered] [--set k=v] [--style k=v] [--action SPEC] [--auto-height]` | 放置控件；默认尺寸来自组件库，位置自动夹进画布。`text --auto-height` 按盒模型自动撑高 |
 | `widget set ID [--name] [--set k=v] [--style k=v] [--action SPEC\|none]` | 浅合并 props/style；`--action none` 清除动作 |
-| `widget upsert TYPE ID [--x X] [--y Y] [--width] [--height] [--set] [--style] [--action] [--replace]` | 按稳定 id 幂等；`--replace` 先重置为组件默认再写入 |
+| `widget upsert TYPE ID [--x X] [--y Y] [--width] [--height] [--set] [--style] [--action] [--replace] [--auto-height]` | 按稳定 id 幂等；**不传 `--x/--y` 保留旧坐标**；`--replace` 先重置为组件默认再写入 |
 | `widget clear ID [--props] [--style] [--action]` | 清空补丁；默认清 props+style |
 | `widget order ID (--front\|--back\|--forward\|--backward\|--z N)` | 显式层级；返回 `widget` 与完整 `stack` |
 | `widget move ID --x X --y Y` | 移动并夹进画布 |
 | `widget resize ID --width W --height H` | 调整尺寸（最小 1）并夹进画布 |
 | `widget find [--text T] [--type T]` | 在 `name`/`type`/props JSON 里找，大小写不敏感 |
-| `widget list` | 当前页控件摘要（含 `action`） |
+| `widget list [--brief]` | 当前页控件摘要（含 `action`）；`--brief` 只给 `id/type/name/x/y/width/height/action` |
 | `widget remove ID` | 删除 |
-| `widget batch [--file PATH] [--continue-on-error]` | 一次应用多操作，只读写一次（见下） |
+| `widget batch [--file PATH] [--continue-on-error] [--quiet] [--prune PREFIX[,PREFIX]]` | 一次应用多操作，只读写一次；`--prune` 清掉本批未 upsert 的旧控件，`--quiet` 精简 results（见下） |
 
-**注意 `upsert` 的 x/y 默认是 0**：重跑脚本时忘了传坐标会把控件移到左上角。批量 `upsert` 的 op 同理。
+`upsert` 未传 `x`/`y` 时**保留旧坐标**（新控件才落到 0,0）。`add`/`upsert`/`move`/`resize` 的返回带 `clamped` 与 `final:{x,y}`：被画布夹回时不再是静默改动。
 
 ### layout
 
@@ -182,50 +188,79 @@ $CLI --json --project app.json export png app.zip --overwrite
 校验整个项目（没有 `--page` 参数）。
 
 ```bash
-$CLI --json --project app.json validate --overlap                    # 基础检查 + 内容重叠
-$CLI --json --project app.json validate --overlap --ignore-containers  # 容器控件完全不参与重叠
-$CLI --json --project app.json validate --overlap --no-container-aware # 容器包住子控件也算重叠
+$CLI --json --project app.json validate --overlap                     # 基础检查 + 内容重叠
+$CLI --json --project app.json validate --overlap --render             # 再用无头浏览器探查真实溢出
+$CLI --json --project app.json validate --overlap --allow-layer        # 允许“交互控件叠在卡片/表格上”的刻意层级
+$CLI --json --project app.json validate --overlap --ignore-widget w_1  # 跳过指定控件的重叠检查（可重复）
+$CLI --json --project app.json validate --fail-on warning              # warning 也视为失败（退出码 1）
 ```
 
-返回 `{ok, issueCount, issues, ignoredOverlaps?}`；`issues[]` 含 `page/pageId/code/widgetId/widgetType/widgetName/message`。
+返回 `{ok, issueCount, errorCount, warningCount, issues, ignoredOverlaps?, render?}`；每条 `issues[]` 带 `severity`（`error` / `warning`），`ok = errorCount == 0`。`issues[]` 含 `page/pageId/code/severity/widgetId/widgetType/widgetName/message`。
 
-| code | 含义 |
-|---|---|
-| `out_of_bounds` | 控件超出画布 |
-| `table_clipped` | `autoHeight=false` 且高度小于表头 + 行 |
-| `table_overflows_page` | 表格撑高后超出画布底部 |
-| `empty_text` | text/button/link/tag 的 `text` 为空 |
-| `text_overflow` | 文本按盒模型估算会超出控件高度（CJK 1em、拉丁 ≈0.55em，含 8px 内边距） |
-| `duplicate_id` | 同页控件 id 重复 |
-| `overlapping` | 两个内容控件交叠；card/container/dialog/messagebox 包住子控件**不算** |
+| code | severity | 含义 |
+|---|---|---|
+| `out_of_bounds` | error | 控件超出画布 |
+| `table_clipped` | error | `autoHeight=false` 且高度小于表头 + 行 |
+| `table_overflows_page` | error | 表格撑高后超出画布底部 |
+| `table_row_overflow` | error | 单元格文字折行后需要的高度 > `rowHeight`（按 `columnWidths` 估算） |
+| `render_overflow` | error | `--render` 时无头浏览器实测控件 `scrollHeight/scrollWidth` 溢出 |
+| `dangling_action` | error | `goto` 目标页不存在，或 `toggle` 目标控件不存在 |
+| `empty_text` | warning | text/button/link/tag 的 `text` 为空 |
+| `text_overflow` | warning/error | 文本按盒模型估算超出控件高度；差 ≤2px 为 warning，差更多为 error |
+| `duplicate_id` | error | 同页控件 id 重复 |
+| `overlapping` | warning | 两个内容控件交叠；card/container/dialog/messagebox 包住子控件**不算** |
 
-`--overlap` 是 O(n²)；500 控件约 12 万对。`text_overflow` 是估算，自定义字体/字距下可能偏保守，按提示放大盒子即可。
+- `--allow-layer`：zIndex 相差 ≥1，且交互控件（`button/link/input/select/tag`）叠在 `table/card/container/html` 上时豁免，计入 `ignoredOverlaps`。
+- `--ignore-widget ID`：被列出的控件不参与重叠检查（其它检查照常）。
+- `--render`：**逐页**用 `buildExportHtml(project, {probe:true, bare:true})` 生成页面，无头 Chrome 执行探针，把每个 `[data-widget-id]` 的真实 `scrollHeight/clientHeight` 差异写回 DOM；能抓到 `html` 容器内容溢出和单元格折行，这是静态估算看不到的。需要本机 Chrome/Chromium/Edge，`--browser PATH` 可指定；2px 内的取整误差按静态检查同款容差忽略。
+- `--fail-on error|warning`：**显式传入**才改退出码（`error` 只让 error 退出 1，`warning` 让 warning 也退出 1）；不传时像旧版一样总是退出 0，是否交付看返回的 `ok` / `errorCount`（脚本里建议判断 `ok`）。
+- 重叠检测已按包围盒分桶，500 控件不再做 12 万次两两比较。
+- `text_overflow` / `table_row_overflow` 是估算，自定义字体/字距下可能偏保守，按提示放大盒子即可。
 
 ### scaffold
 
 | 命令 | 行为/默认 | 返回 |
 |---|---|---|
-| `scaffold admin [--name 首页] [--nav 项目集,服务器,JDK,Maven] [--active 首项] [--brand 项目名] [--subtitle "BUILD · DEPLOY · MANAGE"] [--sidebar 224] [--topbar 72]` | 新建一页 | `page/pageName/sidebar/topbar/content/activeNav` |
-| `scaffold stats --x 256 --y 184 [--width 1136] [--count 4] [--label 重复] [--value 重复]` | 指标卡高 100 | `page/widgets/count/cardWidth` |
-| `scaffold table --x 256 --y 416 [--width 1136] [--title 数据列表] [--subtitle ""] --columns "a,b,c" [--row "x|y|z"] [--column-width px] [--row-height 44] [--no-filters] [--no-pagination]` | 筛选区 88px；列宽走 px 模式 | `page/widgets/tableHeight/blockHeight` |
-| `scaffold form --x 256 --y 252 [--width 1136] [--title 基本信息] [--columns 3] [--field "标签\|kind\|值\|选项1,选项2"]` | 1–4 列 | `page/widgets/blockHeight/columns` |
+| `scaffold admin [--name 首页] [--nav 项目集,服务器,JDK,Maven] [--active 首项] [--brand 项目名] [--subtitle "…"] [--sidebar 224] [--topbar 72] [--nav-goto "项目集=page_a,服务器=page_b"] [--nav-icon [NAME\|label=Icon]] [--breadcrumb TEXT] [--user NAME] [--version TEXT]` | 新建一页；侧栏/顶栏控件 id 前缀 `nav_`/`topbar_` | `page/pageName/sidebar/topbar/content/activeNav/navItems/chromeWidgetIds` |
+| `scaffold stats --x 256 --y 184 [--width 1136] [--count 4] [--label 重复] [--value 重复] [--note 重复]` | 指标卡高 100，可带副文本 | `page/widgets/count/cardWidth` |
+| `scaffold table --x 256 --y 416 [--width 1136] [--title 数据列表] [--subtitle ""] --columns "a,b,c" [--row "x\|y\|z"] [--row-json FILE\|JSON] [--row-actions "编辑=goto:page_x,删除"] [--column-width px] [--row-height 44] [--no-filters] [--no-pagination]` | 筛选区 88px；列宽走 px 模式；行可含对象单元格 | `page/widgets/tableHeight/blockHeight` |
+| `scaffold form --x 256 --y 252 [--width 1136] [--title 基本信息] [--columns 3] [--field "标签\|kind\|值\|选项1,选项2[\|span=3\|state=error\|help=…\|error=…]"]` | 1–4 列，字段可跨列与带表单态 | `page/widgets/blockHeight/columns` |
+| `scaffold state --kind empty\|loading\|error [--x --y --width --height] [--title T] [--description D] [--action-text 按钮]` | 居中状态块（空列表/加载中/失败） | `page/widgets/blockHeight` |
+| `scaffold field --label L [--kind input] [--value V] [--options a,b] [--span N] [--state error] [--help H] [--error E] [--required] [--placeholder P] [--x --y --width]` | 单个「标签 + 控件 + 提示」；`--help` 不带值时打印命令帮助，命令帮助也可用 `-h` | `page/labelWidgetId/fieldWidgetId/tipWidgetId` |
 
-`scaffold stats|table|form` 支持 `--page PAGE_ID`（默认当前页）；`scaffold admin` 总是新建一页。
+`scaffold stats|table|form|state|field` 支持 `--page PAGE_ID`（默认当前页）；`scaffold admin` 总是新建一页。
 
-- `stats` 的 `--label`/`--value` 数量必须等于 `--count`（默认 4），否则直接报错；多给的会被截断。
-- `form` 的 `kind` 是控件类型（`input/textarea/select/number/date/switch…`）；`select` 需要第 4 段选项。
-- `table` 的 `--row` 用 `|` 分列；`--column-width` 给几列就写几个。
+- `stats` 的 `--label`/`--value` 数量必须等于 `--count`（默认 4）；`--note` 可给每个卡加副文本。
+- `admin` 的 `--nav-goto` 把导航文字直接绑 `goto`（值可以是 page id 或**页面名称**），`--nav-icon` 一次出图标（不带值时所有项用 `Menu`，也可 `label=Icon` 逐个指定），不用再手抄 `navItems[].textWidgetId` + `move` 补图标。
+- `form` 字段第 5 段起可追加 `span=N`（跨列）、`state=error|success|disabled|readonly`、`help=…`、`error=…`、`placeholder=…`、`required`；旧的四段写法仍可用。
+- `table --row-json` 接收 JSON 数组（或 `@file.json`），单元格可以是 `{text,color,background,bold,align,link}`；`--row-actions` 写成 `文本=goto:page_x` 逗号分隔，最后一个写纯文本表示不可点。
+- `table` 的 `--row` 仍用 `|` 分列；`--column-width` 给几列就写几个。
+
+### 主题（design tokens）
+
+```bash
+$CLI --json --project app.json project theme \
+  --set primary=#2563eb --set radius=10 --set font=13 \
+  --set text=#111827 --set muted=#6b7280 \
+  --set bg=#f5f7fb --set surface=#ffffff --set border=#e5e7eb
+```
+
+- 写进项目 JSON 的 `theme` 字段，导出时注入 `:root{--fb-primary:…;--fb-radius:10px;--fb-font:13px;…}`（数字型 token 自动补 `px`）。
+- 导出基础控件已用 `var(--fb-radius,4px)` / `var(--fb-primary,#2563eb)`，所以设一次主题 6 页一起变。
+- 单个控件仍可用 `--style borderColor="var(--fb-primary)"` 之类覆盖，`--style` 的任意 CSS 值原样透传。
+- `project theme --show` 只读返回当前 `theme`。
 
 ### export / serve
 
 | 命令 | 说明 |
 |---|---|
-| `export html PATH [--overwrite] [--no-outline] [--no-title] [--no-fit] [--presentation]` | 单文件离线 HTML（内嵌 `#prototype-project`，可被编辑器/CLI 再打开）。`--presentation` = 无目录树 + 无页标题 + 不缩放 |
-| `export png PATH.zip [--overwrite] [--browser PATH] [--scale 1] [--timeout 60] [--no-outline] [--no-title] [--no-fit] [--presentation]` | 每页截图 + 打包 zip；后四个只影响 zip 根的整站 `index.html` |
-| `serve [--port 3848] [--host 127.0.0.1] [--no-outline] [--no-title] [--no-fit] [--presentation]` | 导出到临时目录并起本地 HTTP（前台阻塞，Ctrl+C 结束）；返回 `url/directory`。浏览器拦截 `file://` 时用它 |
+| `export html PATH [--overwrite] [--no-outline] [--no-title] [--no-fit] [--presentation] [--landing PAGE_ID]` | 单文件离线 HTML（内嵌 `#prototype-project`，可被编辑器/CLI 再打开）。`--presentation` = 无目录树 + 无页标题 + 不缩放；`--landing` 指定打开时落地的页（不改项目 `currentPageId`） |
+| `export png PATH.zip [--overwrite] [--browser PATH] [--scale 1] [--timeout 60] [--only PAGE_ID] [--pages a,b] [--no-outline] [--no-title] [--no-fit] [--presentation]` | 每页截图 + 打包 zip；`--only`（可重复/逗号）只导指定页，迭代时不再全量重截；后四个只影响 zip 根的整站 `index.html` |
+| `serve [--port 3848] [--host 127.0.0.1] [--detach [--pid-file PATH] [--log PATH]] [--no-outline] [--no-title] [--no-fit] [--presentation]` | 导出到临时目录并起本地 HTTP。默认前台阻塞；`--detach` 后台运行并立即返回 `url/pid/pidFile/log/directory` |
 
 - 目标文件已存在时必须 `--overwrite`（`project new` 与 `export *` 同理），否则报错。
 - `export html` 返回 `{output, bytes, method:"buildExportHtml", options}`。
+- `export png --only` 的 `index.html` 也只含选中页，`manifest.pages` 只列实际导出的页；未知 page id 直接报错。
 - 窄视口默认整体缩放画布；`--no-fit` / `--presentation` 关闭，1440 画布需要 1440+ 的视口才能 1:1。
 
 ### 会话
@@ -243,6 +278,8 @@ $CLI --json --project app.json validate --overlap --no-container-aware # 容器�
 - Click 用法错误（未知选项、`--mode` 取值非法等）：stderr 是 `Error: ...` 文本，退出码 **2**——**不是** JSON。
 - `--style` 有被忽略或未知的键时，结果里带 `warnings: ["style.width 由画布接管…"]`，命令仍成功。
 - `widget batch --continue-on-error` 时顶层仍是 `ok: true`，**必须看 `failed`**（`applied`/`failed`/`results[]`；失败项有 `error`）。
+- `validate` 的 `ok` 只由 `errorCount` 决定；warning（空文案、≤2px 文本溢出、重叠）不阻断交付。`--fail-on warning` 可让 warning 也退出 1。
+- `--render` / `--only` / `--prune` 等新选项不改旧结果字段；新增字段（`severity/errorCount/warningCount/pruned/clamped/final/navItems`）都是追加。
 - 常见结果字段：`projectPath`（写盘 JSON）、`sourcePath`（来源 HTML，仅 HTML 打开时）；导出另有 `output`。
 
 ## 坐标、尺寸与盒模型
@@ -275,40 +312,66 @@ $CLI --json --project app.json validate --overlap --no-container-aware # 容器�
 
 `--set` 的值能解析成 JSON 就按 JSON（`--set checked=true`、`--set rows=[["a"]]`），否则当字符串。
 
-| 类型 | props |
-|---|---|
-| `text` | `text`、`verticalAlign`（`top/middle/bottom`） |
-| `button` | `text` |
-| `link` | `text`、`href`（`#page-<id>` 在导出里切页） |
-| `tag` | `text`、`variant`（`default/success/warning/danger/info`） |
-| `icon` | `icon`（Element Plus 名，见 `widget icons`） |
-| `image` | `src`（data URL 或 http） |
-| `avatar` | `text` |
-| `divider` | — |
-| `arrow` | `startX startY endX endY strokeWidth` |
-| `input` / `textarea` | `value`、`placeholder` |
-| `number` | `value`、`min`、`max` |
-| `slider` | `value`、`min`、`max` |
-| `rate` | `value`（1–5 星） |
-| `date` / `time` | `value`、`placeholder` |
-| `select` | `placeholder`、`options`（数组） |
-| `checkbox` / `switch` | `text`、`checked` |
-| `radio` | `text`、`checked`、`name` |
-| `card` | `title`、`content`（`''` 表示不渲染；两者都 `''` 时是空白盒子） |
-| `table` | `columns`、`rows`、`columnWidths`、`columnWidthMode`（权重/`px`）、`columnAligns`、`headerHeight`、`rowHeight`、`autoHeight`、`cellAlign`、`headerAlign` |
-| `tabs` | `tabs`（数组）、`active`、`content` |
-| `alert` | `text`、`description`、`variant`、`icon` |
-| `message` | `text`、`variant`、`icon` |
-| `progress` | `percentage` |
-| `pagination` | `total`、`pageSize`、`currentPage` |
-| `breadcrumb` | `items`（数组） |
-| `steps` | `items`（数组）、`active` |
-| `container` | — |
-| `html` | `html`（手写静态 HTML/CSS 片段，见下） |
-| `dialog` / `messagebox` | `title`、`content`、`cancelText`、`confirmText` |
-| `loading` | `text` |
+| 类型 | props | 典型用途 |
+|---|---|---|
+| `text` | `text`、`verticalAlign`（`top/middle/bottom`） | 标题、标签、说明、指标数值（靠 `style` 调字号/颜色/字重） |
+| `button` | `text` | 主/次操作、工具栏、弹层确认 |
+| `link` | `text`、`href`（`#page-<id>` 在导出里切页） | 行内跳转、表格外的“查看更多” |
+| `tag` | `text`、`variant`（`default/success/warning/danger/info`） | 状态徽标：运行中、失败、已归档 |
+| `icon` | `icon`（Element Plus 名，见 `widget icons`） | 导航图标、状态图标、空态插画 |
+| `image` | `src`（data URL 或 http） | 截图、图表、logo 占位 |
+| `avatar` | `text` | 用户/成员/服务标识 |
+| `divider` | — | 分组分隔线（顶栏、品牌区） |
+| `arrow` | `startX startY endX endY strokeWidth` | 流程/依赖关系示意 |
+| `input` / `textarea` | `value`、`placeholder`、`state`（`default/error/success/disabled/readonly`）、`help`、`error`、`disabled`、`readonly` | 表单单行/多行文本；`state` 表达校验失败、只读、禁用 |
+| `number` | `value`、`min`、`max` | 端口、副本数、配额 |
+| `slider` | `value`、`min`、`max` | 阈值、资源配额 |
+| `rate` | `value`（1–5 星） | 评分 |
+| `date` / `time` | `value`、`placeholder` | 时间范围筛选、发布时间 |
+| `select` | `placeholder`、`options`（数组）、`value`、`state`、`help`、`error` | 枚举选择；**`value` 为空才显示 placeholder** |
+| `checkbox` / `switch` | `text`、`checked` | 启用/停用、多选 |
+| `radio` | `text`、`checked`、`name` | 互斥策略选择 |
+| `card` | `title`、`content`（`''` 表示不渲染；两者都 `''` 时是空白盒子） | 卡片容器、侧栏/顶栏背景块、面板 |
+| `table` | `columns`、`rows`、`columnWidths`、`columnWidthMode`（权重/`px`）、`columnAligns`、`headerHeight`、`rowHeight`、`autoHeight`、`cellAlign`、`headerAlign`、`rowActions`、`rowActionsHeader` | 数据列表；“操作”列用 `rowActions`，不要叠 link 控件 |
+| `tabs` | `tabs`（数组）、`active`、`content` | 页签切换 |
+| `alert` | `text`、`description`、`variant`、`icon` | 页面级提示条（警告/成功） |
+| `message` | `text`、`variant`、`icon` | 行内操作结果 |
+| `progress` | `percentage` | 构建/上传/用量进度 |
+| `pagination` | `total`、`pageSize`、`currentPage` | 列表分页 |
+| `breadcrumb` | `items`（数组） | 当前页路径（`scaffold admin --breadcrumb` 自动生成） |
+| `steps` | `items`（数组）、`active` | 流程进度 |
+| `container` | — | 逻辑分组（无背景无边框） |
+| `html` | `html`（手写静态 HTML/CSS 片段，见下） | 任何摆不出来的结构：时间轴、代码块、甘特条 |
+| `dialog` / `messagebox` | `title`、`content`、`cancelText`、`confirmText` | 遮罩弹层（配 `toggle:`） |
+| `loading` | `text` | 加载态 |
 
 表格单元格可以是字符串，也可以是 `{text,color,background,bold,align,link}` 对象；`columnAligns` 按列覆盖 `cellAlign`。GUI 里改对象单元格文字只改 `text`，颜色/链接保留。
+
+- `cell.link` 真的可点：`"#page-PAGE_ID"` 导出成站内 `<a href>`（点击切页），其它 URL 打开新标签；不再是只加手型光标。
+- `rowActions` 给表格**末尾追加一列**操作按钮：
+
+```json
+{"columns":["项目名称","类型","服务器"],"rows":[["fast-web","Vite","生产 A"]],
+ "rowActions":[{"text":"编辑","action":"goto:page_edit"},
+                {"text":"构建","action":"url:https://ci.example.com"},
+                {"text":"删除"}]}
+```
+
+表头默认「操作」（`rowActionsHeader` 可改），每个动作渲染成小号文字按钮，`goto/toggle/url/back` 与控件 action 走同一套事件委托；没有 `action` 的动作是灰字不可点。列宽从可用宽度让出，不会挤坏前面的列。
+
+### 表单态
+
+`input` / `textarea` / `select` 的 `props.state` 直接描述评审要看的五种状态，画布与导出同一份渲染：
+
+| state | 效果 |
+|---|---|
+| `default` | 普通输入框 |
+| `error` | 红框（`#f56c6c`）+ `props.error` 文案（没有 error 则用 help） |
+| `success` | 绿框（`#67c23a`） |
+| `disabled` | 灰底 + `disabled` 属性 |
+| `readonly` | 灰底 + `readonly` 属性 |
+
+`props.help` / `props.error` 渲染在控件框**下方** 11px 小字，不占盒模型高度；放字段时下方留 18px，别让提示压到下一个控件。`props.required` 由 `scaffold form|field` 转成 label 的 `*`。
 
 - `props`/`style` 是**浅合并**：数组（`rows`、`options`、`columns`、`items`）整体替换，不是逐项合并。
 - `columnWidths` 默认按**权重**归一化；`columnWidthMode: "px"` 时保留像素，余量补最后一列。
@@ -354,6 +417,8 @@ $CLI --json --project app.json widget add html --id timeline --x 256 --y 184 \
 ```bash
 $CLI --json --project app.json widget batch --file ops.json        # 或从 stdin 读
 $CLI --json --project app.json widget batch --page PAGE_ID --continue-on-error < ops.json
+$CLI --json --project app.json widget batch --file ops.json --quiet  # results 只留 {index,op,id,ok}
+$CLI --json --project app.json widget batch --file ops.json --prune pn_env_,pn_old_  # 清掉本批没写到的旧控件
 ```
 
 op 按顺序执行，**整批只读写项目一次**。支持：
@@ -361,13 +426,17 @@ op 按顺序执行，**整批只读写项目一次**。支持：
 | op | 必需字段 | 可选字段 |
 |---|---|---|
 | `add` | `type` | `id`、`x`、`y`、`width`、`height`、`centered`、`props`、`style`、`action` |
-| `upsert` | `type`、`id` | `x`、`y`（默认 **0**）、`width`、`height`、`props`、`style`、`action`、`replace` |
+| `upsert` | `type`、`id` | `x`、`y`（不传则**保留旧坐标**）、`width`、`height`、`props`、`style`、`action`、`replace`、`autoHeight` |
 | `set` | `id` | `name`、`props`、`style`、`action` |
 | `move` | `id`、`x`、`y` | — |
 | `resize` | `id`、`width`、`height` | — |
 | `remove` | `id` | — |
 | `clear` | `id` | `props`（默认 true）、`style`（默认 true）、`action`（默认 false） |
 | `order` | `id` | `mode`（`front/back/forward/backward`）、`z`、`front: true` |
+
+`--prune` 在本批全部执行完后，删掉**当前页**里 id 匹配任一前缀、但本批没 add/upsert 过的控件（返回 `pruned: [id]`）。用于“把 8 个 text 换成一个 table”这类改结构：脚本只写新控件，旧 id 自动清掉，不必手写 8 条 remove。
+
+`--quiet` 把 `results[]` 精简为 `{index, op, id, ok}`（失败时带 `error`），几百个 op 时不再返回几十 KB props/style。
 
 ```json
 {"ops":[
@@ -411,7 +480,8 @@ app.zip
 ```
 
 - 截图由无头 Chrome/Chromium/Edge 完成，`--scale 1` 时 PNG 像素 = 画布像素；`--scale 2` 出 @2x。
-- 每页起一个浏览器进程，页多时偏慢；`--timeout` 是单页超时。
+- 每页起一个浏览器进程，页多时偏慢；迭代时用 `export png preview.zip --only PAGE_ID`（可重复/逗号）只重截改动页，交付时再全量。
+- `--only` 时 zip 根的 `index.html` 与 `manifest.pages` 也只含选中页；未知 page id 直接报错。
 - 找不到浏览器直接报错，不会产出缺图 zip。
 - 目录/文件名里的 `\ / : * ? " < > |` 会替换成 `_`；按 tree 顺序导出，未挂到 tree 的页面跟在根目录后面。
 - 编辑器「导出 → 导出 PNG 压缩包」产出同样的结构（应用内用前端截图，不需要本机 Chrome）。
@@ -419,6 +489,14 @@ app.zip
 ## 常用配方
 
 **多页导航**：建页拿 id → 按钮加 `goto`；弹窗用「遮罩 card + dialog」并给按钮 `toggle:<dialog id>`。
+
+**多页母版（侧栏/顶栏只改一次）**：第一页用 `scaffold admin --nav-goto "项目集=page_a,服务器=page_b" --nav-icon --breadcrumb 项目集 --user 王冰冰` 建好；其余页也用 `scaffold admin` 建空壳（或 `page duplicate` 后 `page clear`），然后 `project sync-chrome --from <母版 PAGE_ID> --to all`，一次性把 `nav_`/`topbar_` 控件复制到所有页。之后改样式只需再跑一次 sync-chrome。
+
+**页面级状态**：`scaffold state --kind empty`（空列表）、`--kind loading`（加载中）、`--kind error --action-text 重试`（扫描失败）；不用拿一堆 text/card 拼。
+
+**表格行操作**：`scaffold table ... --row-actions "编辑=goto:page_edit,构建,删除"`，或在 batch 里写 `props.rowActions`；不要再把 link 控件叠在行上（那是刻意叠加，`validate` 会报）。
+
+**表格行类型上色**：`--row-json '[["fast-web",{"text":"运行中","color":"#059669","background":"#ecfdf5"}]]'`；对象单元格支持 `link`，导出后真的可点。
 
 **复用整页**：`page duplicate PAGE_ID --name 新增服务器 --no-switch`，再改差异控件；比逐控件重建快，也是没有母版时的替代方案。
 
@@ -433,8 +511,9 @@ app.zip
 ## 常见坑
 
 - `scaffold stats` 不传 `--count` 时默认 4，只给 2 组 label/value 会报“都需要 4 项”。
-- `widget upsert` / 批量 `upsert` 不传 `x`/`y` 会把控件移到 `0,0`；`upsert` 也不会改变已有控件的 `type`（换类型要 remove 后 add）。
-- `--project`、`--json`、`--dry-run` 可以放在子命令后；`--strict-project` 只能在前面。放错会得到位置提示（不是 `--parent`）。
+- `widget upsert` / 批量 `upsert` 不传 `x`/`y` 时**保留旧坐标**（新控件才落到 0,0）；换类型仍需 remove 后 add。
+- 重建一页/一块时，旧控件不会自己消失：用 `widget batch --prune <前缀>` 清掉本批没 upsert 的旧 id，或 `page replace --page X --file ops.json` 整页原子重建。
+- `--project`、`--json`、`--dry-run` 可以放在子命令后；`--page/--x/--y/--set/--style/--action/--id` 等是**子命令选项**，写到全局位置会得到“应写在子命令之后”的提示。`--strict-project` 只能在前面。
 - `--strict-project` 要求显式 `--project`；`project`/`repl`/`status` 例外。
 - `page *` 吃 page id，`tree *` 吃 node id；`page add --parent` 要 folder 的 node id。
 - 不给 `--project` 会操作上一次会话打开的项目——多项目时始终显式传。
@@ -442,18 +521,21 @@ app.zip
 - 导出文件已存在必须 `--overwrite`；`export png` 需要至少一页。
 - 打开导出的 HTML 后，修改写回同目录 `.json`（不是 HTML 本身）；`sourcePath` 是来源。
 - `widget batch` 顶层 `ok:true` 不代表全部成功，检查 `failed`。
-- 表格高度不够会静默裁行；保持 `autoHeight` 或自己算 `34 + rows×rowHeight + 2`。
+- 表格高度不够会静默裁行；保持 `autoHeight` 或自己算 `34 + rows×rowHeight + 2`。单元格文字折行也会撑破行高：`validate` 报 `table_row_overflow`，用 `--render` 能拿到浏览器实测值。
 - 文本盒子太矮会压到下方控件；按 `fontSize×1.5+8` 留高，`validate` 会报 `text_overflow`。
+- 删页会自动清理指向它的 `goto`/`toggle` 并在 `danglingActions` 里列出来；手改 JSON 删页时 `validate` 会报 `dangling_action`。
 - 需要图标名时用 `widget icons --search`，不要 grep 源码。
 - `html` 容器里的 `<script>` / `onclick` 不会执行（渲染前已剥离），要交互就用 `--action`。
-- `html` 容器默认裁剪溢出内容；内容比控件高时调 `--height` 或 `--style overflow=auto`，`validate` 不会替你估算自绘内容的高度。
+- `html` 容器默认裁剪溢出内容；内容比控件高时调 `--height` 或 `--style overflow=auto`，`validate --render` 能直接测出来。
+- `select` 的 placeholder 在 `props.value` 为空时显示；给了 `value` 就选中对应项。表格 `cell.link` 现在真的可点（`#page-…` 切页、URL 新标签）。
 
 ## 交付前自检
 
 ```bash
-$CLI --json --project app.json validate --overlap   # 0 issue
-$CLI --json --project app.json export html app.html --overwrite
+$CLI --json --project app.json validate --overlap --render   # 0 error（warning 可接受，或加 --fail-on warning）
+$CLI --json --project app.json export html app.html --overwrite --landing <首页 PAGE_ID>
 $CLI --json --project app.json export png app.zip --overwrite
+$CLI --json --project app.json export png preview.zip --overwrite --only <当前改的 PAGE_ID>  # 迭代时只截一页
 ```
 
 检查每个结果的 `projectPath` 是否是预期文件；`export png` 再确认 `pages` 数量与路径、manifest 里的尺寸。原型要可点，就在浏览器打开整站 `index.html` 实际点一遍。

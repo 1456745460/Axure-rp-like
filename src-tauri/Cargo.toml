@@ -1,6 +1,6 @@
 [package]
 name = "axure-rp-like"
-version = "1.1.0"
+version = "1.2.0"
 description = "Axure RP Like desktop app"
 authors = ["prototype-design"]
 edition = "2021"

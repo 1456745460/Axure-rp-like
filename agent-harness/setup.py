@@ -2,7 +2,7 @@ from setuptools import find_namespace_packages, setup
 
 setup(
     name="cli-anything-prototype-design",
-    version="1.3.1",
+    version="1.4.0",
     packages=find_namespace_packages(include=["cli_anything.*"]),
     include_package_data=True,
     package_data={

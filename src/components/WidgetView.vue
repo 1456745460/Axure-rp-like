@@ -3,7 +3,7 @@
 <script setup>
 import { defineComponent, h, onMounted, ref, watch } from 'vue'
 import { ElInputNumber, ElSlider, ElRate, ElDatePicker, ElTimePicker, ElPagination, ElBreadcrumb, ElBreadcrumbItem, ElSteps, ElStep } from 'element-plus'
-import { renderArrowSvg, renderFeedbackHtml } from '@/utils/exportHtml'
+import { renderArrowSvg, renderFeedbackHtml, fieldHint, fieldStateStyle, parseRowAction, resolveFieldState } from '@/utils/exportHtml'
 import { renderIconSvg } from '@/utils/icons'
 import { styleToObject } from '@/utils/style'
 import { sanitizeHtmlContent } from '@/utils/htmlContent'
@@ -45,6 +45,43 @@ function innerStyle(w, user) {
     padding: user.padding ?? '0 8px',
     userSelect: 'none',
     pointerEvents: 'none'
+  }
+}
+
+// 表单态（state/help/error）的视觉规则全部来自 exportHtml.js，画布与导出同源。
+function fieldVisual(w) {
+  const state = resolveFieldState(w.props || {})
+  return { state, visuals: fieldStateStyle(state), hint: fieldHint(w.props || {}) }
+}
+
+// 提示文案绝对定位在控件框下方，不参与盒模型；包层需要放开 overflow 才看得见。
+function fieldHintNode(hint) {
+  if (!hint) return null
+  return h('div', {
+    class: 'field-hint',
+    style: {
+      position: 'absolute',
+      top: '100%',
+      left: 0,
+      marginTop: '2px',
+      fontSize: '11px',
+      lineHeight: 1.4,
+      color: hint.color,
+      maxWidth: '100%',
+      whiteSpace: 'pre-wrap',
+      wordBreak: 'break-word'
+    }
+  }, hint.text)
+}
+
+function fieldBox(user, field, extra) {
+  return {
+    position: 'relative',
+    overflow: field.hint ? 'visible' : 'hidden',
+    border: `1px solid ${field.visuals.borderColor || '#dcdfe6'}`,
+    borderRadius: user.borderRadius || '4px',
+    background: field.visuals.background || '#fff',
+    ...extra
   }
 }
 
@@ -126,21 +163,23 @@ function renderWidget(w) {
               : '图片占位'
           )
       }
-    case 'input':
+    case 'input': {
+      const field = fieldVisual(w)
       return {
         render: () =>
           h('div', {
             style: {
               ...style,
-              border: '1px solid #dcdfe6',
-              borderRadius: '4px',
-              background: '#fff',
-              color: '#c0c4cc',
-              padding: user.padding ?? '0 12px'
+              ...fieldBox(user, field, {
+                color: field.visuals.color || '#c0c4cc',
+                padding: user.padding ?? '0 12px'
+              })
             }
-          }, w.props?.value || w.props?.placeholder || '请输入')
+          }, [w.props?.value || w.props?.placeholder || '请输入', fieldHintNode(field.hint)])
       }
-    case 'textarea':
+    }
+    case 'textarea': {
+      const field = fieldVisual(w)
       return {
         render: () =>
           h(
@@ -148,18 +187,23 @@ function renderWidget(w) {
             {
               style: {
                 ...style,
-                border: '1px solid #dcdfe6',
-                borderRadius: '4px',
-                background: '#fff',
-                color: '#c0c4cc',
-                alignItems: 'flex-start',
-                padding: user.padding ?? '8px 12px'
+                ...fieldBox(user, field, {
+                  color: field.visuals.color || '#c0c4cc',
+                  alignItems: 'flex-start',
+                  padding: user.padding ?? '8px 12px'
+                })
               }
             },
-            w.props?.value || w.props?.placeholder || '请输入多行文本'
+            [w.props?.value || w.props?.placeholder || '请输入多行文本', fieldHintNode(field.hint)]
           )
       }
-    case 'select':
+    }
+    case 'select': {
+      // 与导出一致：props.value 命中选项时显示该项，否则显示 placeholder。
+      const field = fieldVisual(w)
+      const options = Array.isArray(w.props?.options) ? w.props.options : []
+      const rawValue = w.props?.value === null || w.props?.value === undefined ? '' : String(w.props.value)
+      const matched = rawValue && options.map(String).includes(rawValue) ? rawValue : ''
       return {
         render: () =>
           h(
@@ -167,17 +211,17 @@ function renderWidget(w) {
             {
               style: {
                 ...style,
-                border: '1px solid #dcdfe6',
-                borderRadius: '4px',
-                background: '#fff',
-                justifyContent: 'space-between',
-                padding: user.padding ?? '0 12px',
-                color: '#a8abb2'
+                ...fieldBox(user, field, {
+                  justifyContent: 'space-between',
+                  padding: user.padding ?? '0 12px',
+                  color: field.visuals.color || (matched ? '#303133' : '#a8abb2')
+                })
               }
             },
-            [h('span', w.props?.placeholder || '请选择'), h('span', '▾')]
+            [h('span', matched || w.props?.placeholder || '请选择'), h('span', '▾'), fieldHintNode(field.hint)]
           )
       }
+    }
     case 'checkbox':
       return {
         render: () =>
@@ -312,6 +356,38 @@ function renderWidget(w) {
     case 'table': {
       const columns = w.props?.columns || ['列1', '列2', '列3']
       const rows = w.props?.rows || []
+      const rowActions = Array.isArray(w.props?.rowActions)
+        ? w.props.rowActions.filter((item) => item && typeof item === 'object')
+        : []
+      // 画布与导出同样在表尾追加操作列：单元格 link 显示为主色，动作按钮保持静态小字样式。
+      const canvasCell = (cell) => {
+        const item = cell && typeof cell === 'object' ? cell : null
+        return h('td', {
+          style: {
+            border: '1px solid #e5e7eb',
+            padding: '6px 8px',
+            textAlign: item && item.align,
+            color: item && (item.color || (item.link ? '#2563eb' : undefined)),
+            background: item && item.background,
+            fontWeight: item && item.bold ? 600 : undefined
+          }
+        }, item ? String(item.text ?? '') : String(cell ?? ''))
+      }
+      const headCells = columns.map((c) =>
+        h('th', {
+          style: {
+            border: '1px solid #e5e7eb',
+            padding: '6px 8px',
+            background: '#f9fafb',
+            textAlign: 'left'
+          }
+        }, c)
+      )
+      if (rowActions.length) {
+        headCells.push(h('th', {
+          style: { border: '1px solid #e5e7eb', padding: '6px 8px', background: '#f9fafb', textAlign: 'left', whiteSpace: 'nowrap' }
+        }, w.props?.rowActionsHeader || '操作'))
+      }
       return {
         render: () =>
           h(
@@ -320,31 +396,25 @@ function renderWidget(w) {
             h('table', {
               style: { width: '100%', height: '100%', borderCollapse: 'collapse', fontSize: '12px' }
             }, [
-              h('thead', [
-                h(
-                  'tr',
-                  columns.map((c) =>
-                    h('th', {
-                      style: {
-                        border: '1px solid #e5e7eb',
-                        padding: '6px 8px',
-                        background: '#f9fafb',
-                        textAlign: 'left'
-                      }
-                    }, c)
-                  )
-                )
-              ]),
+              h('thead', [h('tr', headCells)]),
               h(
                 'tbody',
-                rows.map((r) =>
-                  h(
-                    'tr',
-                    (Array.isArray(r) ? r : []).map((c) =>
-                      h('td', { style: { border: '1px solid #e5e7eb', padding: '6px 8px', textAlign: c && c.align, color: c && c.color, background: c && c.background, fontWeight: c && c.bold ? 600 : undefined } }, c && typeof c === 'object' ? String(c.text ?? '') : String(c))
-                    )
-                  )
-                )
+                rows.map((r) => {
+                  const cells = columns.map((_, index) => canvasCell(Array.isArray(r) ? r[index] : undefined))
+                  if (rowActions.length) {
+                    cells.push(h('td', { style: { border: '1px solid #e5e7eb', padding: '6px 8px', whiteSpace: 'nowrap' } },
+                      rowActions.map((action) => h('span', {
+                        style: {
+                          display: 'inline-block',
+                          marginRight: '10px',
+                          fontSize: '12px',
+                          lineHeight: 1.4,
+                          color: parseRowAction(action) ? '#2563eb' : '#9ca3af'
+                        }
+                      }, String(action.text ?? '')))))
+                  }
+                  return h('tr', cells)
+                })
               )
             ])
           )

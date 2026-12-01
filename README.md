@@ -71,18 +71,30 @@ bash scripts/install-macos-app.sh   # 构建并安装到 /Applications/Axure RP 
 ```bash
 cd agent-harness
 pip install -e .
-python3 -m cli_anything.prototype_design --json project new -o login.json --name 登录稿
-python3 -m cli_anything.prototype_design --json --project login.json scaffold admin --name 列表 --nav 首页,设置
-python3 -m cli_anything.prototype_design --json --project login.json scaffold table --x 256 --y 184 \
-  --columns "名称,状态" --row "订单服务|正常" --column-width 200 --column-width 120
-python3 -m cli_anything.prototype_design --json --project login.json validate
-python3 -m cli_anything.prototype_design --json --project login.json export html login.html
-python3 -m cli_anything.prototype_design --json --project login.json export png login.zip --overwrite
+CLI="python3 -m cli_anything.prototype_design"
+
+$CLI --json project new -o app.json --name 管理端
+$CLI --json --project app.json project theme --set primary=#2563eb --set radius=10
+
+# 母版页：导航一次带图标 + 跳转，返回值 navItems 不用手抄 id
+$CLI --json --project app.json scaffold admin --name 项目集 --nav 项目集,服务器,JDK \
+  --nav-goto "项目集=page_a,服务器=page_b" --nav-icon --breadcrumb 项目集 --user 王冰冰
+
+$CLI --json --project app.json scaffold table --x 256 --y 416 --title 项目列表 \
+  --columns "项目名称,类型,服务器" \
+  --row-json '[["fast-web","Vite","生产 A"]]' \
+  --row-actions "编辑=goto:page_a,构建,删除" \
+  --column-width 220 --column-width 120 --column-width 160
+
+$CLI --json --project app.json validate --overlap --render      # 无头浏览器实测溢出
+$CLI --json --project app.json export html app.html --landing page_a --overwrite
+$CLI --json --project app.json export png app.zip --overwrite
+$CLI --json --project app.json export png preview.zip --only page_a --overwrite  # 迭代只重截一页
 ```
 
-新增能力：`scaffold`（admin/stats/table/form 区块）、`layout`（align/distribute/grid）、`validate`（越界/表格裁切/空文案/文本盒模型溢出/容器感知重叠）、`widget find`/`upsert --replace`/`clear`/`order`/`icons`/`styles`、`widget types --with-defaults`（含盒模型）、`page duplicate`/`resize`/`delete`/`clear`、`tree list`、控件交互动作（`--action goto/toggle/back/url`）、`export html --presentation`、`export png`（镜像页面目录树的 zip，每页一张 1:1 PNG）。`--style` 现在是任意 CSS 透传（只由画布接管 `position/left/top/right/bottom/width/height/zIndex`），导出器也修正了组件默认样式覆盖 `--style` 的问题，表格不再裁掉末行，列宽支持 px 模式。
+能力面：`scaffold admin/stats/table/form/state/field`（母版导航、图标、面包屑、指标副文本、跨列表单、表格行操作、空/加载/错误状态）、`layout`、`project theme`（design tokens → `:root{--fb-*}`）、`project sync-chrome`（多页母版同步）、`validate`（severity 分级 + 单元格折行 + 悬空 action + `--render` 浏览器探针 + `--allow-layer/--ignore-widget/--fail-on`）、`widget batch --prune --quiet`、`widget list --brief`、`widget add text --auto-height`、`page replace`、`export html --landing`、`export png --only`、`serve --detach`。表格 `cell.link` 与 `rowActions` 导出后可点，`select` placeholder 与 `value` 行为已修正。
 
-需要本机 Node。详见 `agent-harness/cli_anything/prototype_design/README.md` 与 `skills/cli-anything-prototype-design/SKILL.md`。
+需要本机 Node。详见 `agent-harness/SPEC.md`、端到端示例 `agent-harness/examples/build-admin.py` 与 `skills/cli-anything-prototype-design/SKILL.md`。
 
 ## 验证
 

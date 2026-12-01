@@ -65,6 +65,45 @@ def action_summary(action: dict[str, Any] | None) -> dict[str, Any] | None:
     return {key: action[key] for key in ("type", "targetId", "url") if action.get(key)}
 
 
+def dangling_actions(project: dict[str, Any]) -> list[dict[str, Any]]:
+    """Find ``goto``/``toggle`` actions whose target no longer exists.
+
+    Deleting a page (or a widget) leaves the rest of the document pointing at a
+    hole: the exported prototype still renders the button, but clicking it does
+    nothing. ``delete_page`` / ``delete_node`` use this to clean up, and
+    ``validate`` reports the leftovers as ``dangling_action``.
+    """
+    page_ids = {page.get("id") for page in project.get("pages") or []}
+    widget_ids = {
+        widget.get("id")
+        for page in project.get("pages") or []
+        for widget in page.get("widgets") or []
+    }
+    rows: list[dict[str, Any]] = []
+    for page in project.get("pages") or []:
+        for widget in page.get("widgets") or []:
+            action = widget.get("action")
+            if not isinstance(action, dict):
+                continue
+            kind = action.get("type")
+            target = action.get("targetId")
+            broken = (kind == "goto" and target not in page_ids) or (
+                kind == "toggle" and target not in widget_ids
+            )
+            if not broken:
+                continue
+            rows.append(
+                {
+                    "pageId": page.get("id"),
+                    "pageName": page.get("name"),
+                    "widgetId": widget.get("id"),
+                    "type": kind,
+                    "targetId": target,
+                }
+            )
+    return rows
+
+
 def _normalize(kind: Any, target: Any, url: Any) -> dict[str, Any]:
     name = str(kind or "").strip().lower()
     if name not in ACTION_TYPES:

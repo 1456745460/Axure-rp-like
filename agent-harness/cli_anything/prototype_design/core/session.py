@@ -11,6 +11,7 @@ from typing import Any, Callable, TypeVar
 
 from cli_anything.prototype_design.core.project import (
     DOCUMENT_KEYS,
+    OPTIONAL_DOCUMENT_KEYS,
     DocumentError,
     derived_json_path,
     load_project_with_kind,
@@ -81,7 +82,9 @@ class Session:
 
     def snapshot(self) -> dict[str, Any]:
         project = self.require_project()
-        return copy.deepcopy({key: project[key] for key in DOCUMENT_KEYS})
+        # theme 等可选顶层字段也要进撤销快照，否则 set_theme 后 undo 会丢令牌。
+        keys = [*DOCUMENT_KEYS, *OPTIONAL_DOCUMENT_KEYS]
+        return copy.deepcopy({key: project[key] for key in keys if key in project})
 
     def set_project(self, project: dict[str, Any], path: str, *, reset_history: bool = False) -> None:
         self.project = validate_project(project, path)

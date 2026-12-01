@@ -1,15 +1,34 @@
-"""cli-anything-prototype-design — one-shot commands and a default REPL."""
+"""cli-anything-prototype-design — one-shot commands and a default REPL.
+
+命令地图（`--json` 结果都带 `ok` 与 `projectPath`）：
+
+* 项目/页面：`project new|open|save|info|theme|sync-chrome`、
+  `page list|add|get|rename|switch|duplicate|delete|resize|clear|replace`、`tree list|add-folder|rename|move|delete`。
+* 控件：`widget list|add|find|upsert|set|clear|order|move|resize|remove|batch`；
+  `list --brief` 只回几何与动作，`batch --quiet --prune PREFIX[,PREFIX]` 精简结果并清掉本批没写到的旧控件，
+  `add text --auto-height` 按文字自动撑高。
+* 布局：`layout align|distribute|grid|duplicate|stack`。
+* 校验：`validate [--overlap] [--allow-layer] [--ignore-widget ID] [--render] [--fail-on error|warning]`；
+  `--render` 用无头浏览器探针实测溢出，`--fail-on` 命中时先输出报告再退出码 1。
+* 脚手架：`scaffold admin|stats|table|form|state|field`（admin 支持 nav-goto/nav-icon/breadcrumb/user/version）。
+* 导出：`export html PATH [--landing PAGE_ID]`、`export png PATH.zip [--only PAGE_ID … | --pages a,b]`，
+  `serve [--detach --pid-file --log]` 后台预览，`undo` / `redo` / `status` / `repl`。
+"""
 
 from __future__ import annotations
 
+import copy
 import functools
 import http.server
 import json
 import os
 import shlex
+import subprocess
 import sys
 import tempfile
+from collections.abc import Iterable, Sequence
 from pathlib import Path
+from typing import Any
 
 import click
 
@@ -25,6 +44,7 @@ from cli_anything.prototype_design.core.project import (
     delete_node,
     delete_page,
     duplicate_page,
+    find_page,
     list_pages,
     list_tree,
     move_node,
@@ -34,7 +54,9 @@ from cli_anything.prototype_design.core.project import (
     resize_page,
     save_project,
     page_detail,
+    set_theme,
     switch_page,
+    sync_chrome,
 )
 from cli_anything.prototype_design.core.session import (
     get_session,
@@ -65,13 +87,15 @@ from cli_anything.prototype_design.core.layout import (
     stack_widgets,
 )
 from cli_anything.prototype_design.core.scaffold import (
+    add_field,
     add_form_block,
+    add_state_block,
     add_stats,
     add_table_block,
     scaffold_admin,
 )
 from cli_anything.prototype_design.core.style import style_hints
-from cli_anything.prototype_design.core.validate import validate_design
+from cli_anything.prototype_design.core.validate import validate_design, validate_render
 from cli_anything.prototype_design.utils.node_backend import (
     widget_defaults,
     widget_icons,
@@ -85,24 +109,61 @@ REPL_COMMANDS = {
     "project open PATH": "打开项目 JSON 或导出的 HTML",
     "project save": "保存项目和撤销历史",
     "project info": "查看项目摘要",
+    "project theme --set primary=#2563eb [--show]": "设计令牌",
+    "project sync-chrome --from PAGE [--to all|PAGE]": "把侧栏/顶栏复制到其它页",
     "page list / add / duplicate / resize / delete / rename / switch": "页面",
+    "page replace --page PAGE --file ops.json": "整页重建（失败回滚）",
     "tree list / add-folder / rename / move / delete": "目录树",
-    "widget types / icons / styles / list / add / set / move / resize / order / remove": "控件",
-    "export html PATH / export png PATH.zip": "导出离线 HTML 或 PNG 压缩包",
+    "widget types / icons / styles / list [--brief] / add / set / move / resize / order / remove": "控件",
+    "widget batch [--quiet] [--prune PREFIX]": "一次应用一批控件操作",
+    "layout align / distribute / grid / duplicate / stack": "对齐与均分",
+    "validate [--overlap] [--render] [--fail-on error]": "静态校验 + 无头浏览器实测溢出",
+    "scaffold admin / stats / table / form / state / field": "页面骨架与可复用区块",
+    "export html PATH [--landing PAGE] / export png PATH.zip [--only PAGE]": "导出离线 HTML 或 PNG 压缩包",
+    "serve [--detach --pid-file --log]": "本地预览",
     "undo / redo / status": "撤销与会话",
     "help / quit": "帮助和退出",
 }
 
 GLOBAL_OPTIONS = ("--json", "--project", "--dry-run", "--strict-project")
 
+# 写到错误位置时最常撞的子命令选项：给出「应写在子命令之后」的提示与正确示例。
+SUBCOMMAND_OPTIONS: dict[str, str] = {
+    "--page": "widget list/add/set …、page 与 layout/scaffold 系列，例如 widget list --page PAGE_ID",
+    "--x": "widget add/upsert/move、layout、scaffold 系列，例如 widget add text --x 24 --y 48",
+    "--y": "widget add/upsert/move、layout、scaffold 系列，例如 widget add text --x 24 --y 48",
+    "--width": "widget add/upsert/resize、layout、scaffold 系列，例如 widget resize ID --width 320 --height 120",
+    "--height": "widget add/upsert/resize、layout、scaffold 系列，例如 widget resize ID --width 320 --height 120",
+    "--set": "widget add/upsert/set 与 project theme，例如 project theme --set primary=#2563eb",
+    "--style": "widget add/upsert/set，例如 widget set ID --style fontSize=16",
+    "--action": "widget add/upsert/set，例如 widget add button --action goto:PAGE_ID",
+    "--id": "widget/layout 的 --id，例如 layout align --id w_1",
+    "--file": "widget batch 与 page replace，例如 page replace --page PAGE --file ops.json",
+    "--only": "export png，例如 export png out.zip --only PAGE_ID",
+    "--landing": "export html，例如 export html out.html --landing PAGE_ID",
+    "--prune": "widget batch，例如 widget batch --prune pn_",
+    "--brief": "widget list，例如 widget list --brief",
+    "--quiet": "widget batch，例如 widget batch --quiet",
+    "--render": "validate，例如 validate --render",
+    "--fail-on": "validate，例如 validate --fail-on error",
+    "--allow-layer": "validate，例如 validate --overlap --allow-layer",
+    "--ignore-widget": "validate，例如 validate --overlap --ignore-widget w_1",
+    "--auto-height": "widget add，例如 widget add text --auto-height",
+}
+
 
 def _position_hint(ctx: click.Context, exc: click.NoSuchOption) -> click.UsageError | None:
-    name = getattr(exc, "option_name", "")
-    if name not in GLOBAL_OPTIONS:
+    name = getattr(exc, "option_name", "").split("=")[0]
+    if name in GLOBAL_OPTIONS:
+        return click.UsageError(
+            f"{exc.format_message()}\n提示：{name} 是全局选项，可放在子命令之前，或写在子命令之后"
+            f"（子命令后只支持 --project/--json/--dry-run）。"
+        )
+    example = SUBCOMMAND_OPTIONS.get(name)
+    if example is None:
         return None
     return click.UsageError(
-        f"{exc.format_message()}\n提示：{name} 是全局选项，可放在子命令之前，或写在子命令之后"
-        f"（子命令后只支持 --project/--json/--dry-run）。"
+        f"{exc.format_message()}\n提示：{name} 属于子命令选项，应写在子命令之后，而不是全局位置（{example}）。"
     )
 
 
@@ -180,6 +241,219 @@ def with_warnings(payload: dict, warnings: list[str]) -> dict:
     if warnings:
         payload["warnings"] = warnings
     return payload
+
+
+def flatten_ids(values: Iterable[str | None] | None) -> list[str]:
+    """展平可重复选项与逗号列表，保序去重；空白项忽略。"""
+    ids: list[str] = []
+    for raw in values or ():
+        for piece in str(raw if raw is not None else "").split(","):
+            piece = piece.strip()
+            if piece and piece not in ids:
+                ids.append(piece)
+    return ids
+
+
+def read_batch_ops(path: str | None) -> Any:
+    """从 stdin（``-``）、JSON 文件或 ``@path`` 读取 ops；``{ops: [...]}`` 也接受。"""
+    raw_path = str(path if path is not None else "-").strip() or "-"
+    source = raw_path.removeprefix("@")
+    if source == "-":
+        raw = sys.stdin.read()
+    else:
+        try:
+            raw = Path(source).read_text(encoding="utf-8")
+        except OSError as exc:
+            raise DocumentError(f"无法读取批量文件：{raw_path}（{exc}）") from exc
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise DocumentError(f"批量内容不是合法 JSON：{exc}") from exc
+    return payload.get("ops") if isinstance(payload, dict) else payload
+
+
+def parse_map_spec(spec: str | None, flag: str) -> dict[str, str]:
+    """``a=x,b=y`` → ``{"a": "x", "b": "y"}``（保序）。"""
+    out: dict[str, str] = {}
+    for item in str(spec or "").split(","):
+        item = item.strip()
+        if not item:
+            continue
+        if "=" not in item:
+            raise DocumentError(f"{flag} 需要 label=value，收到：{item}")
+        key, value = item.split("=", 1)
+        key, value = key.strip(), value.strip()
+        if not key:
+            raise DocumentError(f"{flag} 的 label 不能为空：{item}")
+        out[key] = value
+    return out
+
+
+def parse_nav_icons(values: Sequence[str] | None, labels: Sequence[str]) -> dict[str, str] | str | None:
+    """`--nav-icon Menu` 统一图标；`--nav-icon 项目集=Folder` 按 label；两者可混用（后者覆盖）。"""
+    uniform: str | None = None
+    per_label: dict[str, str] = {}
+    for raw in values or ():
+        item = str(raw).strip()
+        if not item:
+            continue
+        if "=" in item:
+            key, name = item.split("=", 1)
+            key, name = key.strip(), name.strip()
+            if not key or not name:
+                raise DocumentError(f"--nav-icon 需要 Icon 或 label=Icon，收到：{item}")
+            per_label[key] = name
+        else:
+            uniform = item
+    if uniform is not None:
+        merged = {label: uniform for label in labels}
+        merged.update(per_label)
+        return merged
+    return per_label or None
+
+
+def parse_row_json(values: Sequence[str] | None) -> list[list[Any]]:
+    """``--row-json '[[…],[…]]'``、单行 ``[… ]`` 或 ``@file.json``。"""
+    rows: list[list[Any]] = []
+    for raw in values or ():
+        text = str(raw).strip()
+        if text.startswith("@"):
+            path = text[1:]
+            try:
+                text = Path(path).read_text(encoding="utf-8")
+            except OSError as exc:
+                raise DocumentError(f"无法读取行数据文件：{path}（{exc}）") from exc
+        try:
+            payload = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise DocumentError(f"--row-json 不是合法 JSON：{exc}") from exc
+        if not isinstance(payload, list):
+            raise DocumentError("--row-json 需要 JSON 数组：整表 [[…], …] 或单行 […]，单元格可为字符串或对象")
+        if all(isinstance(row, list) for row in payload):
+            rows.extend(list(row) for row in payload)
+        elif any(isinstance(row, list) for row in payload):
+            raise DocumentError("--row-json 不能混用行与单元格：要么 [[…],[…]] 整表，要么 [… ] 单行")
+        else:
+            rows.append(list(payload))
+    return rows
+
+
+def parse_row_actions(values: Sequence[str] | None) -> list[dict[str, Any]] | None:
+    """``--row-actions "编辑=goto:page_x,删除"``；也接受 JSON 数组作为转义口子。"""
+    actions: list[dict[str, Any]] = []
+    for raw in values or ():
+        text = str(raw).strip()
+        if not text:
+            continue
+        if text.startswith("["):
+            try:
+                payload = json.loads(text)
+            except json.JSONDecodeError as exc:
+                raise DocumentError(f"--row-actions 不是合法 JSON：{exc}") from exc
+            for item in payload if isinstance(payload, list) else []:
+                if isinstance(item, str):
+                    actions.append({"text": item.strip() or "操作"})
+                elif isinstance(item, dict):
+                    actions.append(dict(item))
+                else:
+                    raise DocumentError("--row-actions 的 JSON 每项必须是字符串或 {text, action} 对象")
+            continue
+        for item in text.split(","):
+            item = item.strip()
+            if not item:
+                continue
+            if "=" in item:
+                label, action = item.split("=", 1)
+                label, action = label.strip(), action.strip()
+                if not label:
+                    raise DocumentError(f"--row-actions 的按钮文字不能为空：{item}")
+                entry: dict[str, Any] = {"text": label}
+                if action:
+                    entry["action"] = action
+                actions.append(entry)
+            else:
+                actions.append({"text": item})
+    return actions or None
+
+
+FIELD_SPEC_KEYS = ("span", "state", "help", "error", "placeholder", "required", "options", "kind", "value", "label")
+
+# `scaffold field --help` 不带值时显示命令帮助，带值才是控件的 help 文案。
+FIELD_HELP_FLAG = "\x00field-help"
+
+
+def parse_field_spec(spec: str) -> dict[str, Any]:
+    """``label|kind|value|opt1,opt2|span=3|state=error|help=…``（旧的 4 段写法照旧）。"""
+    parts = str(spec).split("|")
+    field: dict[str, Any] = {"label": parts[0].strip()}
+    if len(parts) > 1 and parts[1].strip():
+        field["kind"] = parts[1].strip()
+    if len(parts) > 2:
+        field["value"] = parts[2]
+    if len(parts) > 3 and parts[3].strip():
+        field["options"] = [option.strip() for option in parts[3].split(",") if option.strip()]
+    for extra in parts[4:]:
+        extra = extra.strip()
+        if not extra:
+            continue
+        if extra == "required":
+            field["required"] = True
+            continue
+        if "=" not in extra:
+            raise DocumentError(
+                f"--field 第 5 段起需要 key=value（{'/'.join(FIELD_SPEC_KEYS)}），收到：{extra}"
+            )
+        key, value = extra.split("=", 1)
+        key, value = key.strip(), value.strip()
+        if key == "span":
+            try:
+                field["span"] = int(value)
+            except ValueError as exc:
+                raise DocumentError(f"--field 的 span 需要整数，收到：{value}") from exc
+        elif key == "required":
+            field["required"] = value.lower() not in {"false", "0", "no", "off", ""}
+        elif key == "options":
+            field["options"] = [option.strip() for option in value.split(",") if option.strip()]
+        elif key in FIELD_SPEC_KEYS:
+            field[key] = value
+        else:
+            raise DocumentError(f"--field 不认识的键：{key}（可用 {'/'.join(FIELD_SPEC_KEYS)}）")
+    return field
+
+
+def recount_issues(report: dict[str, Any]) -> dict[str, Any]:
+    """合并 render 溢出后重算 severity 计数与 ok。"""
+    issues = report.get("issues") or []
+    errors = sum(1 for issue in issues if issue.get("severity") == "error")
+    warnings = sum(1 for issue in issues if issue.get("severity") == "warning")
+    report["issueCount"] = len(issues)
+    report["errorCount"] = errors
+    report["warningCount"] = warnings
+    report["ok"] = errors == 0
+    return report
+
+
+def replace_page_widgets(project: dict[str, Any], page_id: str, ops: Any) -> dict[str, Any]:
+    """清空整页再按 ops 重建；任何一步失败都把页面恢复成快照（整页回滚）。"""
+    page = find_page(project, page_id)
+    if page is None:
+        raise DocumentError(f"页面不存在：{page_id}")
+    snapshot = copy.deepcopy(page)
+    replaced = len(page.get("widgets") or [])
+    try:
+        clear_page(project, page_id)
+        batch = apply_batch(project, ops, widget_defaults, page_id=page_id)
+    except Exception:
+        page.clear()
+        page.update(snapshot)
+        raise
+    return {
+        "page": {"id": page["id"], "name": page["name"]},
+        "replaced": replaced,
+        "applied": batch["applied"],
+        "failed": batch["failed"],
+        "widgetCount": len(page.get("widgets") or []),
+    }
 
 
 @click.group(invoke_without_command=True, cls=HintedGroup)
@@ -318,6 +592,45 @@ def project_info_cmd(ctx) -> None:
     emit(ctx, payload)
 
 
+@project.command("theme")
+@click.option("--set", "sets", multiple=True, help="设计令牌 key=value，可重复（primary/success/danger/text/muted/bg/surface/border/radius/font）")
+@click.option("--show", is_flag=True, default=False, help="只读显示当前 theme")
+@guarded
+def project_theme_cmd(ctx, sets: tuple[str, ...], show: bool) -> None:
+    """写项目设计令牌（浅合并），导出时注入 :root{--fb-*}。"""
+    if not sets and not show:
+        raise DocumentError("需要 --set k=v（可重复）或 --show")
+    values = parse_pairs(sets, "--set")
+    if not values:
+        theme = get_session().require_project().get("theme") or {}
+        emit(ctx, ok({"theme": theme}), json.dumps(theme, ensure_ascii=False) or "（未设置 theme）")
+        return
+    result = get_session().mutate(lambda project_doc: set_theme(project_doc, values))
+    summary = json.dumps(result["theme"], ensure_ascii=False)
+    if result.get("changed"):
+        summary += f"（更新 {', '.join(result['changed'])}）"
+    emit(ctx, ok(result), summary)
+
+
+@project.command("sync-chrome")
+@click.option("--from", "source", required=True, metavar="PAGE_ID", help="源页面 id（带 nav_/topbar_ 控件的母版）")
+@click.option("--to", "targets", multiple=True, metavar="all|PAGE_ID", help="目标页，可重复/逗号；默认 all（除源页以外全部）")
+@guarded
+def project_sync_chrome_cmd(ctx, source: str, targets: tuple[str, ...]) -> None:
+    """把源页的侧栏/顶栏（id 前缀 nav_/topbar_）复制到其它页，改一次样式不用重跑每页。"""
+    chosen = flatten_ids(targets)
+    result = get_session().mutate(
+        lambda project_doc: sync_chrome(project_doc, source, chosen or "all")
+    )
+    pages = result.get("pages") or []
+    detail = "，".join(f"{item['pageId']} 复制 {item['copied']} 个" for item in pages)
+    emit(
+        ctx,
+        ok(result),
+        f"已同步 {result['totalCopied']} 个控件到 {len(pages)} 页" + (f"（{detail}）" if detail else ""),
+    )
+
+
 @cli.group(cls=HintedGroup)
 def page() -> None:
     """Pages in the open project."""
@@ -410,6 +723,21 @@ def page_get(ctx, page_id: str) -> None:
     emit(ctx, ok({"page": page_detail(get_session().require_project(), page_id)}))
 
 
+@page.command("replace")
+@click.option("--page", "page_id", required=True, metavar="PAGE_ID", help="要整页重建的页面 id")
+@click.option("--file", "path", default="-", metavar="PATH|-", help="ops JSON（数组或 {ops:[…]}），- 表示 stdin，也接受 @file")
+@guarded
+def page_replace(ctx, page_id: str, path: str) -> None:
+    """先清空整页再按同一份 batch ops 重建；任何 op 失败都回滚到原页。"""
+    ops = read_batch_ops(path)
+    result = get_session().mutate(lambda project_doc: replace_page_widgets(project_doc, page_id, ops))
+    emit(
+        ctx,
+        ok(result),
+        f"已重建 {result['page']['name']}：清掉 {result['replaced']} 个，写入 {result['widgetCount']} 个",
+    )
+
+
 @cli.group(cls=HintedGroup)
 def tree() -> None:
     """Page and folder tree."""
@@ -494,27 +822,33 @@ def widget_styles_cmd(ctx) -> None:
 
 @widget.command("list")
 @click.option("--page", "page_id", default=None)
+@click.option("--brief", is_flag=True, default=False, help="只返回 id/type/name/几何/action，不带 props/style/zIndex")
 @guarded
-def widget_list(ctx, page_id: str | None) -> None:
-    items = list_widgets(get_session().require_project(), page_id)
-    emit(ctx, ok({"widgets": items}))
+def widget_list(ctx, page_id: str | None, brief: bool) -> None:
+    items = list_widgets(get_session().require_project(), page_id, brief=brief)
+    emit(ctx, ok({"count": len(items), "widgets": items}))
 
 
 @widget.command("add")
 @click.argument("widget_type")
-@click.option("--x", default=0, type=float)
-@click.option("--y", default=0, type=float)
+@click.option("--x", default=None, type=float, help="默认 0")
+@click.option("--y", default=None, type=float, help="默认 0")
 @click.option("--width", default=None, type=float, help="直接指定宽度，免去二次 resize")
 @click.option("--height", default=None, type=float, help="直接指定高度，免去二次 resize")
 @click.option("--id", "widget_id", default=None, help="指定稳定 id（脚本重跑时便于 upsert）")
 @click.option("--centered", is_flag=True, default=False)
+@click.option("--auto-height", "auto_height", is_flag=True, default=False, help="按 props.text 自动撑高（目前只支持 text）")
 @click.option("--set", "sets", multiple=True, help="prop key=value")
 @click.option("--style", "styles", multiple=True, help="任意 CSS key=value")
 @click.option("--action", "action", default=None, help="goto:PAGE_ID / toggle:WIDGET_ID / back / url:https://…")
 @click.option("--page", "page_id", default=None)
 @guarded
-def widget_add(ctx, widget_type, x, y, width, height, widget_id, centered, sets, styles, action, page_id) -> None:
+def widget_add(
+    ctx, widget_type, x, y, width, height, widget_id, centered, auto_height, sets, styles, action, page_id
+) -> None:
     defaults = widget_defaults(widget_type)
+    if auto_height and defaults.get("type") != "text":
+        raise DocumentError(f"--auto-height 目前只支持 text 控件，收到 {defaults.get('type')}")
     props = parse_pairs(sets, "--set")
     style = parse_pairs(styles, "--style")
     warnings: list[str] = []
@@ -533,12 +867,14 @@ def widget_add(ctx, widget_type, x, y, width, height, widget_id, centered, sets,
             height=height,
             widget_id=widget_id,
             warnings=warnings,
+            auto_height=auto_height,
         )
     )
     emit(
         ctx,
         with_warnings(ok({"widget": result}), warnings),
         f"已添加 {result['type']} {result['id']}"
+        + (f"（{result['width']}×{result['height']}）" if auto_height else "")
         + (f"\n⚠ {'; '.join(warnings)}" if warnings else ""),
     )
 
@@ -556,8 +892,8 @@ def widget_find(ctx, text, type_, page_id) -> None:
 @widget.command("upsert")
 @click.argument("widget_type")
 @click.argument("widget_id")
-@click.option("--x", default=0, type=float)
-@click.option("--y", default=0, type=float)
+@click.option("--x", default=None, type=float, help="不传则保留旧控件坐标（新控件为 0）")
+@click.option("--y", default=None, type=float, help="不传则保留旧控件坐标（新控件为 0）")
 @click.option("--width", default=None, type=float)
 @click.option("--height", default=None, type=float)
 @click.option("--set", "sets", multiple=True)
@@ -696,24 +1032,16 @@ def widget_remove(ctx, widget_id, page_id) -> None:
 
 
 @widget.command("batch")
-@click.option("--file", "path", default="-", help="JSON 文件路径，默认从 stdin 读")
+@click.option("--file", "path", default="-", help="JSON 文件路径（也接受 @file），默认从 stdin 读")
 @click.option("--continue-on-error", is_flag=True, default=False)
+@click.option("--prune", "prune", multiple=True, metavar="PREFIX", help="批次后删掉本页同前缀、且本批没写过的旧控件（可重复/逗号）")
+@click.option("--quiet", is_flag=True, default=False, help="results 只留 {index, op, id, ok}，不回 props")
 @click.option("--page", "page_id", default=None)
 @guarded
-def widget_batch(ctx, path, continue_on_error, page_id) -> None:
+def widget_batch(ctx, path, continue_on_error, prune, quiet, page_id) -> None:
     """应用一批操作（add/upsert/set/move/resize/remove/clear/order），只读写一次项目。"""
-    if path in ("-", "", None):
-        raw = sys.stdin.read()
-    else:
-        try:
-            raw = Path(path).read_text(encoding="utf-8")
-        except OSError as exc:
-            raise DocumentError(f"无法读取批量文件：{path}（{exc}）") from exc
-    try:
-        payload = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise DocumentError(f"批量内容不是合法 JSON：{exc}") from exc
-    ops = payload.get("ops") if isinstance(payload, dict) else payload
+    ops = read_batch_ops(path)
+    prefixes = flatten_ids(prune)
     result = get_session().mutate(
         lambda project_doc: apply_batch(
             project_doc,
@@ -721,9 +1049,14 @@ def widget_batch(ctx, path, continue_on_error, page_id) -> None:
             widget_defaults,
             page_id=page_id,
             continue_on_error=continue_on_error,
+            prune=prefixes or None,
+            quiet=quiet,
         )
     )
-    emit(ctx, with_warnings(ok(result), result.get("warnings") or []), f"已应用 {result['applied']} 个操作，失败 {result['failed']} 个")
+    summary = f"已应用 {result['applied']} 个操作，失败 {result['failed']} 个"
+    if result.get("pruned"):
+        summary += f"，清理旧控件 {len(result['pruned'])} 个"
+    emit(ctx, with_warnings(ok(result), result.get("warnings") or []), summary)
 
 
 @cli.group(cls=HintedGroup)
@@ -812,18 +1145,72 @@ def layout_stack(ctx, axis, gap, ids, page_id) -> None:
 @click.option("--overlap", is_flag=True, default=False, help="同时检查内容控件重叠")
 @click.option("--ignore-containers", is_flag=True, default=False, help="重叠检查跳过 card/container/dialog 等容器控件")
 @click.option("--no-container-aware", "container_aware", is_flag=True, default=True, flag_value=False, help="容器包住子元素也算重叠")
+@click.option("--allow-layer", "allow_layer", is_flag=True, default=False, help="放行刻意分层：交互控件叠在 table/card/container/html 上且 zIndex 有差")
+@click.option("--ignore-widget", "ignore_widgets", multiple=True, metavar="ID", help="重叠检查跳过该控件，可重复")
+@click.option("--render", is_flag=True, default=False, help="再用无头浏览器探针实测真实溢出（需本机 Chrome/Edge）")
+@click.option("--browser", default=None, help="--render 用的无头浏览器路径，默认自动探测")
+@click.option("--timeout", default=60.0, type=float, help="--render 探针超时（秒）")
+@click.option("--fail-on", "fail_on", type=click.Choice(["error", "warning"]), default=None, help="命中即先输出报告再退出码 1")
 @guarded
-def validate_cmd(ctx, overlap: bool, ignore_containers: bool, container_aware: bool) -> None:
+def validate_cmd(
+    ctx,
+    overlap: bool,
+    ignore_containers: bool,
+    container_aware: bool,
+    allow_layer: bool,
+    ignore_widgets: tuple[str, ...],
+    render: bool,
+    browser: str | None,
+    timeout: float,
+    fail_on: str | None,
+) -> None:
+    """Report geometry, table, copy, action, severity and (with --render) real overflow."""
+    project_doc = get_session().require_project()
     report = validate_design(
-        get_session().require_project(),
+        project_doc,
         overlap=overlap,
         container_aware=container_aware,
         ignore_containers=ignore_containers,
+        allow_layer=allow_layer,
+        ignore_widgets=list(ignore_widgets),
     )
-    summary = "校验通过" if report["ok"] else f"{report['issueCount']} 个问题"
-    if overlap and report.get("ignoredOverlaps"):
-        summary += f"（忽略 {report['ignoredOverlaps']} 条容器包含关系）"
+    overflow_count = 0
+    if render:
+        result = validate_render(project_doc, browser=browser, timeout=timeout)
+        names = {page.get("id"): page.get("name") for page in project_doc.get("pages") or []}
+        overflows = [
+            {
+                "page": names.get(item.get("pageId")),
+                "pageId": item.get("pageId"),
+                "widgetId": item.get("widgetId"),
+                "code": "render_overflow",
+                "severity": "error",
+                "message": f"实测内容溢出：高 {item.get('dy')}px、宽 {item.get('dx')}px（scrollHeight/scrollWidth 超出容器）",
+            }
+            for item in result.get("overflows") or []
+        ]
+        overflow_count = len(overflows)
+        report["issues"] = list(report.get("issues") or []) + overflows
+        recount_issues(report)
+        report["render"] = {
+            "ok": result.get("ok", not overflows),
+            "overflowCount": overflow_count,
+            "method": result.get("method"),
+            "warning": result.get("warning"),
+            "overflows": overflows,
+        }
+    if report["ok"]:
+        summary = "校验通过" if not report["warningCount"] else f"校验通过（{report['warningCount']} 个警告）"
+    else:
+        summary = f"{report['errorCount']} 个错误、{report['warningCount']} 个警告"
+    if report.get("ignoredOverlaps"):
+        summary += f"（忽略 {report['ignoredOverlaps']} 条容器包含/刻意分层）"
+    if render:
+        summary += f"；实测溢出 {overflow_count} 处"
     emit(ctx, ok(report), summary)
+    hit = report["errorCount"] > 0 if fail_on == "error" else report["issueCount"] > 0
+    if fail_on and hit:
+        raise SystemExit(1)
 
 
 @cli.group(cls=HintedGroup)
@@ -839,9 +1226,18 @@ def scaffold() -> None:
 @click.option("--subtitle", default="BUILD · DEPLOY · MANAGE")
 @click.option("--sidebar", default=224, type=int)
 @click.option("--topbar", default=72, type=int)
+@click.option("--nav-goto", "nav_goto", default=None, metavar="LABEL=PAGE", help="导航跳转：项目集=page_x,服务器=page_y（页面 id 或名称）")
+@click.option("--nav-icon", "nav_icons", multiple=True, metavar="[NAME|label=Icon]", help="导航图标：不带值用 Menu，可 label=Icon，可重复")
+@click.option("--breadcrumb", default=None, metavar="TEXT", help="顶栏左侧面包屑")
+@click.option("--user", default=None, metavar="NAME", help="顶栏右侧用户名（带头像圆点）")
+@click.option("--version", default=None, metavar="TEXT", help="侧栏底部版本号小字")
 @guarded
-def scaffold_admin_cmd(ctx, name, nav, active, brand, subtitle, sidebar, topbar) -> None:
+def scaffold_admin_cmd(
+    ctx, name, nav, active, brand, subtitle, sidebar, topbar, nav_goto, nav_icons, breadcrumb, user, version
+) -> None:
     items = [item.strip() for item in nav.split(",") if item.strip()]
+    goto_map = parse_map_spec(nav_goto, "--nav-goto")
+    icons_arg = parse_nav_icons(nav_icons, items)
     result = get_session().mutate(
         lambda project_doc: scaffold_admin(
             project_doc,
@@ -852,9 +1248,21 @@ def scaffold_admin_cmd(ctx, name, nav, active, brand, subtitle, sidebar, topbar)
             subtitle=subtitle,
             sidebar=sidebar,
             topbar=topbar,
+            nav_goto=goto_map or None,
+            nav_icons=icons_arg,
+            breadcrumb=breadcrumb,
+            user=user,
+            version=version,
         )
     )
-    emit(ctx, ok(result), f"已创建 {result['pageName']}，内容区 {result['content']}")
+    warnings = result.get("warnings") or []
+    payload = with_warnings(ok(result), warnings)
+    emit(
+        ctx,
+        payload,
+        f"已创建 {result['pageName']}，内容区 {result['content']}，导航 {len(result.get('navItems') or [])} 项"
+        + (f"\n⚠ {'; '.join(warnings)}" if warnings else ""),
+    )
 
 
 @scaffold.command("stats")
@@ -864,9 +1272,10 @@ def scaffold_admin_cmd(ctx, name, nav, active, brand, subtitle, sidebar, topbar)
 @click.option("--count", default=4, type=int)
 @click.option("--label", "labels", multiple=True)
 @click.option("--value", "values", multiple=True)
+@click.option("--note", "notes", multiple=True, help="指标卡副文本（卡内数值下方 12px），与 --label 一一对应")
 @click.option("--page", "page_id", default=None)
 @guarded
-def scaffold_stats_cmd(ctx, x, y, width, count, labels, values, page_id) -> None:
+def scaffold_stats_cmd(ctx, x, y, width, count, labels, values, notes, page_id) -> None:
     result = get_session().mutate(
         lambda project_doc: add_stats(
             project_doc,
@@ -876,6 +1285,7 @@ def scaffold_stats_cmd(ctx, x, y, width, count, labels, values, page_id) -> None
             count=count,
             labels=list(labels),
             values=list(values),
+            notes=list(notes),
             page_id=page_id,
         )
     )
@@ -890,14 +1300,20 @@ def scaffold_stats_cmd(ctx, x, y, width, count, labels, values, page_id) -> None
 @click.option("--subtitle", default="")
 @click.option("--columns", required=True, help="逗号分隔的列名")
 @click.option("--row", "rows", multiple=True, help="用 | 分隔的一行，可重复")
+@click.option("--row-json", "row_json", multiple=True, metavar="JSON|@FILE", help="JSON 行数据：[[…],[…]] 整表或 [… ] 单行，单元格可为 {text,color,…}，可重复")
+@click.option("--row-actions", "row_actions", multiple=True, metavar="TEXT=ACTION,…", help="行尾操作列：编辑=goto:page_x,删除")
 @click.option("--column-width", "column_widths", multiple=True, type=float, help="px 列宽，可重复")
 @click.option("--row-height", default=44, type=int)
 @click.option("--no-filters", is_flag=True, default=False)
 @click.option("--no-pagination", is_flag=True, default=False)
 @click.option("--page", "page_id", default=None)
 @guarded
-def scaffold_table_cmd(ctx, x, y, width, title, subtitle, columns, rows, column_widths, row_height, no_filters, no_pagination, page_id) -> None:
-    parsed_rows = [[cell.strip() for cell in row.split("|")] for row in rows]
+def scaffold_table_cmd(
+    ctx, x, y, width, title, subtitle, columns, rows, row_json, row_actions, column_widths, row_height, no_filters, no_pagination, page_id
+) -> None:
+    parsed_rows: list[list[Any]] = [
+        [cell.strip() for cell in row.split("|")] for row in rows
+    ] + parse_row_json(row_json)
     parsed_columns = [column.strip() for column in columns.split(",") if column.strip()]
     result = get_session().mutate(
         lambda project_doc: add_table_block(
@@ -913,6 +1329,7 @@ def scaffold_table_cmd(ctx, x, y, width, title, subtitle, columns, rows, column_
             row_height=row_height,
             with_filters=not no_filters,
             with_pagination=not no_pagination,
+            row_actions=parse_row_actions(row_actions),
             page_id=page_id,
         )
     )
@@ -925,22 +1342,17 @@ def scaffold_table_cmd(ctx, x, y, width, title, subtitle, columns, rows, column_
 @click.option("--width", default=1136, type=float)
 @click.option("--title", default="基本信息")
 @click.option("--columns", default=3, type=int)
-@click.option("--field", "fields", multiple=True, help="label|kind|value|opt1,opt2")
+@click.option(
+    "--field",
+    "fields",
+    multiple=True,
+    metavar="SPEC",
+    help="label|kind|value|opt1,opt2|span=3|state=error|help=…|error=…|placeholder=…|required",
+)
 @click.option("--page", "page_id", default=None)
 @guarded
 def scaffold_form_cmd(ctx, x, y, width, title, columns, fields, page_id) -> None:
-    parsed = []
-    for spec in fields:
-        parts = spec.split("|")
-        options = [option.strip() for option in parts[3].split(",")] if len(parts) > 3 and parts[3].strip() else None
-        parsed.append(
-            {
-                "label": parts[0],
-                "kind": parts[1] if len(parts) > 1 and parts[1].strip() else "input",
-                "value": parts[2] if len(parts) > 2 else "",
-                "options": options,
-            }
-        )
+    parsed = [parse_field_spec(spec) for spec in fields]
     result = get_session().mutate(
         lambda project_doc: add_form_block(
             project_doc, x=x, y=y, width=width, title=title, fields=parsed, columns=columns, page_id=page_id
@@ -949,12 +1361,97 @@ def scaffold_form_cmd(ctx, x, y, width, title, columns, fields, page_id) -> None
     emit(ctx, ok(result))
 
 
+@scaffold.command("state")
+@click.option("--kind", type=click.Choice(["empty", "loading", "error"]), default="empty", help="页面级状态：空列表/加载中/失败")
+@click.option("--title", default=None)
+@click.option("--description", default=None)
+@click.option("--action-text", "action_text", default=None, help="主按钮文案（留空则不画按钮）")
+@click.option("--x", default=0, type=float)
+@click.option("--y", default=0, type=float)
+@click.option("--width", default=560, type=float)
+@click.option("--height", default=320, type=float)
+@click.option("--page", "page_id", default=None)
+@guarded
+def scaffold_state_cmd(ctx, kind, title, description, action_text, x, y, width, height, page_id) -> None:
+    """空态/载入/失败占位块：居中图标 + 标题 + 说明 + 可选主按钮。"""
+    result = get_session().mutate(
+        lambda project_doc: add_state_block(
+            project_doc,
+            kind=kind,
+            x=x,
+            y=y,
+            width=width,
+            height=height,
+            title=title,
+            description=description,
+            action_text=action_text,
+            page_id=page_id,
+        )
+    )
+    emit(ctx, ok(result), f"已添加 {kind} 状态块（{result.get('blockHeight')}px）")
+
+
+@scaffold.command("field", context_settings={"help_option_names": ["-h"]})
+@click.option("--label", default=None, metavar="TEXT", help="字段名（必填；label 后自动加 * 表示必填项）")
+@click.option("--kind", default="input", help="input/select/textarea/number …")
+@click.option("--value", default="")
+@click.option("--options", "options", default=None, help="逗号分隔的选项（select 用）")
+@click.option("--span", default=1, type=int, help="需与 scaffold form 的 --columns 配合，1-4")
+@click.option("--state", default="default", help="default/error/success/disabled/readonly")
+@click.option(
+    "--help",
+    "help_text",
+    default=None,
+    is_flag=False,
+    flag_value=FIELD_HELP_FLAG,
+    help="控件下方帮助文案；不带值时显示本命令帮助（也可用 -h）",
+)
+@click.option("--error", "error_text", default=None, help="错误文案（state=error 时优先）")
+@click.option("--required", is_flag=True, default=False, help="label 后加 *")
+@click.option("--placeholder", default=None)
+@click.option("--x", default=0, type=float)
+@click.option("--y", default=0, type=float)
+@click.option("--width", default=560, type=float)
+@click.option("--page", "page_id", default=None)
+@guarded
+def scaffold_field_cmd(
+    ctx, label, kind, value, options, span, state, help_text, error_text, required, placeholder, x, y, width, page_id
+) -> None:
+    """单个 label + 控件 + 提示文案（不进 form 卡片时用）。"""
+    if help_text == FIELD_HELP_FLAG:
+        click.echo(ctx.get_help())
+        return
+    if not label:
+        raise DocumentError("scaffold field 需要 --label TEXT")
+    option_list = [option.strip() for option in options.split(",") if option.strip()] if options else None
+    result = get_session().mutate(
+        lambda project_doc: add_field(
+            project_doc,
+            x=x,
+            y=y,
+            width=width,
+            label=label,
+            kind=kind,
+            value=value,
+            options=option_list,
+            required=required,
+            span=span,
+            state=state,
+            help=help_text,
+            error=error_text,
+            placeholder=placeholder,
+            page_id=page_id,
+        )
+    )
+    emit(ctx, ok(result), f"已添加字段 {label}（{result['fieldWidgetId']}）")
+
+
 @cli.group(cls=HintedGroup)
 def export() -> None:
     """Export using the editor renderer."""
 
 
-def export_options(no_outline: bool, no_title: bool, no_fit: bool, presentation: bool) -> dict[str, bool]:
+def export_options(no_outline: bool, no_title: bool, no_fit: bool, presentation: bool) -> dict[str, Any]:
     return {
         "showOutline": not (no_outline or presentation),
         "showPageTitle": not (no_title or presentation),
@@ -962,18 +1459,40 @@ def export_options(no_outline: bool, no_title: bool, no_fit: bool, presentation:
     }
 
 
+def _child_env() -> dict[str, str]:
+    """``serve --detach`` 子进程不管父进程从哪个目录启动都能 import 本包。"""
+    env = dict(os.environ)
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    existing = env.get("PYTHONPATH")
+    env["PYTHONPATH"] = root + ((os.pathsep + existing) if existing else "")
+    return env
+
+
 @export.command("html")
 @click.argument("output_path")
 @click.option("--overwrite", is_flag=True, default=False)
+@click.option("--landing", "landing", default=None, metavar="PAGE_ID", help="首屏落地页（hash 优先于它，它优先于首页）")
 @click.option("--no-outline", is_flag=True, default=False, help="不渲染左侧 260px 目录树")
 @click.option("--no-title", is_flag=True, default=False, help="不渲染页标题")
 @click.option("--no-fit", is_flag=True, default=False, help="窄视口不自动缩放（1:1 画布）")
 @click.option("--presentation", is_flag=True, default=False, help="演示模式：无目录树/无页标题/不缩放")
 @guarded
-def export_html_cmd(ctx, output_path: str, overwrite: bool, no_outline: bool, no_title: bool, no_fit: bool, presentation: bool) -> None:
+def export_html_cmd(
+    ctx, output_path: str, overwrite: bool, landing: str | None, no_outline: bool, no_title: bool, no_fit: bool, presentation: bool
+) -> None:
     options = export_options(no_outline, no_title, no_fit, presentation)
+    if landing is not None:
+        target = landing.strip()
+        if not target:
+            raise DocumentError("--landing 需要一个页面 id")
+        options["landingPageId"] = target
     result = export_html(get_session().require_project(), output_path, overwrite=overwrite, options=options)
-    emit(ctx, ok(result), f"已导出 {result['output']} ({result['bytes']} bytes)")
+    emit(
+        ctx,
+        ok({**result, "landing": options.get("landingPageId")}),
+        f"已导出 {result['output']} ({result['bytes']} bytes)"
+        + (f"，落地页 {options['landingPageId']}" if options.get("landingPageId") else ""),
+    )
 
 
 @export.command("png")
@@ -982,6 +1501,8 @@ def export_html_cmd(ctx, output_path: str, overwrite: bool, no_outline: bool, no
 @click.option("--browser", default=None, help="无头浏览器路径，默认自动探测 Chrome/Edge/Chromium")
 @click.option("--scale", default=1.0, type=float, help="像素密度，2 表示 @2x")
 @click.option("--timeout", default=60.0, type=float, help="单页截图超时（秒）")
+@click.option("--only", "only_ids", multiple=True, metavar="PAGE_ID", help="只导出这些页面，可重复或逗号分隔（迭代时只重截改动页）")
+@click.option("--pages", "pages", default=None, metavar="A,B", help="--only 的逗号写法")
 @click.option("--no-outline", is_flag=True, default=False, help="整站 index.html 不带目录树")
 @click.option("--no-title", is_flag=True, default=False, help="整站 index.html 不带页标题")
 @click.option("--no-fit", is_flag=True, default=False, help="整站 index.html 不自动缩放")
@@ -994,12 +1515,17 @@ def export_png_cmd(
     browser: str | None,
     scale: float,
     timeout: float,
+    only_ids: tuple[str, ...],
+    pages: str | None,
     no_outline: bool,
     no_title: bool,
     no_fit: bool,
     presentation: bool,
 ) -> None:
     """每页截图并打包 zip（镜像页面目录树：folder 成目录、page 成子目录）。"""
+    selected = flatten_ids([*only_ids, pages])
+    if (only_ids or pages) and not selected:
+        raise DocumentError("--only/--pages 需要至少一个页面 id")
     result = export_png_zip(
         get_session().require_project(),
         output_path,
@@ -1008,11 +1534,13 @@ def export_png_cmd(
         scale=scale,
         timeout=timeout,
         options=export_options(no_outline, no_title, no_fit, presentation),
+        only=selected or None,
     )
     emit(
         ctx,
         ok(result),
-        f"已导出 {result['output']} ({result['bytes']} bytes)，{len(result['pages'])} 页 PNG",
+        f"已导出 {result['output']} ({result['bytes']} bytes)，{len(result['pages'])} 页 PNG"
+        + ("（仅 " + "、".join(str(page["pageName"]) for page in result["pages"]) + "）" if selected else ""),
     )
 
 
@@ -1023,14 +1551,66 @@ def export_png_cmd(
 @click.option("--no-title", is_flag=True, default=False, help="预览不带页标题")
 @click.option("--no-fit", is_flag=True, default=False, help="预览不自动缩放")
 @click.option("--presentation", is_flag=True, default=False, help="演示模式预览")
+@click.option("--detach", is_flag=True, default=False, help="后台起子进程后立即返回 url/pid，不阻塞终端")
+@click.option("--pid-file", "pid_file", default=None, metavar="PATH", help="pid 写入路径，默认 <预览目录>/serve.pid")
+@click.option("--log", "log_path", default=None, metavar="PATH", help="子进程日志路径，默认 <预览目录>/serve.log")
+@click.option("--directory", "directory", default=None, hidden=True, metavar="PATH", help="（内部）直接服务已有目录，不重新导出")
 @guarded
-def serve_cmd(ctx, port: int, host: str, no_outline: bool, no_title: bool, no_fit: bool, presentation: bool) -> None:
-    """导出到临时目录并用本地 HTTP 预览（前台运行，Ctrl+C 结束）。"""
-    project_doc = get_session().require_project()
-    directory = tempfile.mkdtemp(prefix="prototype-preview-")
-    target = os.path.join(directory, "index.html")
-    export_html(project_doc, target, overwrite=True, options=export_options(no_outline, no_title, no_fit, presentation))
+def serve_cmd(
+    ctx,
+    port: int,
+    host: str,
+    no_outline: bool,
+    no_title: bool,
+    no_fit: bool,
+    presentation: bool,
+    detach: bool,
+    pid_file: str | None,
+    log_path: str | None,
+    directory: str | None,
+) -> None:
+    """导出到临时目录并用本地 HTTP 预览（前台阻塞；--detach 后台运行）。"""
+    if directory:
+        directory = os.path.abspath(directory)
+    else:
+        project_doc = get_session().require_project()
+        directory = tempfile.mkdtemp(prefix="prototype-preview-")
+        target = os.path.join(directory, "index.html")
+        export_html(project_doc, target, overwrite=True, options=export_options(no_outline, no_title, no_fit, presentation))
     url = f"http://{host}:{port}/index.html"
+    if detach:
+        pid_path = os.path.abspath(pid_file) if pid_file else os.path.join(directory, "serve.pid")
+        log = os.path.abspath(log_path) if log_path else os.path.join(directory, "serve.log")
+        for path in (pid_path, log):
+            parent = os.path.dirname(path)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+        command = [
+            sys.executable,
+            "-m",
+            "cli_anything.prototype_design",
+            "--json",
+            "serve",
+            "--host",
+            host,
+            "--port",
+            str(port),
+            "--directory",
+            directory,
+        ]
+        with open(log, "wb") as handle:
+            process = subprocess.Popen(
+                command,
+                stdin=subprocess.DEVNULL,
+                stdout=handle,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+                env=_child_env(),
+            )
+        Path(pid_path).write_text(f"{process.pid}\n", encoding="utf-8")
+        payload = ok({"url": url, "pid": process.pid, "pidFile": pid_path, "log": log, "directory": directory})
+        emit(ctx, payload, f"预览已在后台启动：{url}（pid {process.pid}，日志 {log}）")
+        return
     handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=directory)
     try:
         httpd = http.server.ThreadingHTTPServer((host, port), handler)

@@ -28,6 +28,78 @@ export const WIDGET_BOX_MODELS = {
 
 export const ACTION_TYPES = ['goto', 'toggle', 'back', 'url']
 
+// ---- 主题令牌：project.theme → :root{--fb-*} ----
+// 导出与画布唯一的令牌映射表；数字型尺寸令牌（radius/font）自动补 px，颜色原样。
+export const THEME_VARS = {
+  primary: '--fb-primary',
+  success: '--fb-success',
+  danger: '--fb-danger',
+  text: '--fb-text',
+  muted: '--fb-muted',
+  bg: '--fb-bg',
+  surface: '--fb-surface',
+  border: '--fb-border',
+  radius: '--fb-radius',
+  font: '--fb-font'
+}
+
+const THEME_LENGTH_TOKENS = new Set(['radius', 'font'])
+
+/** project.theme → `--fb-x:value;--fb-y:value`（空值跳过，缺省不注入）。 */
+export function themeCssVariables(theme) {
+  if (!theme || typeof theme !== 'object') return ''
+  return Object.entries(THEME_VARS)
+    .map(([key, cssVar]) => {
+      const raw = theme[key]
+      if (raw === null || raw === undefined) return ''
+      const value = String(raw).trim()
+      if (!value) return ''
+      if (THEME_LENGTH_TOKENS.has(key) && /^-?\d+(?:\.\d+)?$/.test(value)) return `${cssVar}:${value}px`
+      return `${cssVar}:${value}`
+    })
+    .filter(Boolean)
+    .join(';')
+}
+
+// ---- 表单态：state / help / error（画布与导出共用） ----
+export const FIELD_STATES = ['default', 'error', 'success', 'disabled', 'readonly']
+
+/** props.state 优先；props.disabled / props.readonly 布尔值等价于对应 state。 */
+export function resolveFieldState(props = {}) {
+  const declared = String(props.state || '').trim().toLowerCase()
+  if (FIELD_STATES.includes(declared)) return declared
+  if (props.disabled === true) return 'disabled'
+  if (props.readonly === true) return 'readonly'
+  return 'default'
+}
+
+/** 每种 state 的边框/底色/文字色（camelCase，导出用 styleToCssText 转 kebab，画布直接用于 Vue style）。 */
+export const FIELD_STATE_STYLES = {
+  default: {},
+  error: { borderColor: '#f56c6c' },
+  success: { borderColor: '#67c23a' },
+  disabled: { borderColor: '#dcdfe6', background: '#f5f7fa', color: '#a8abb2' },
+  readonly: { borderColor: '#dcdfe6', background: '#f5f7fa' }
+}
+
+export function fieldStateStyle(state) {
+  return FIELD_STATE_STYLES[state] || FIELD_STATE_STYLES.default
+}
+
+/** 控件框下方 11px 小字：state=error 时 error 优先，其次 help。 */
+export function fieldHint(props = {}) {
+  const state = resolveFieldState(props)
+  const help = props.help ? String(props.help) : ''
+  const error = props.error ? String(props.error) : ''
+  if (state === 'error') {
+    const text = error || help
+    return text ? { text, color: '#f56c6c' } : null
+  }
+  if (help) return { text: help, color: '#6b7280' }
+  if (error) return { text: error, color: '#f56c6c' }
+  return null
+}
+
 export function normalizeAction(widget) {
   const raw = widget?.action || widget?.props?.action
   if (!raw || typeof raw !== 'object') return null
@@ -36,6 +108,60 @@ export function normalizeAction(widget) {
   const targetId = raw.targetId ?? raw.target ?? null
   const url = raw.url ?? (type === 'url' ? targetId : null)
   return { type, targetId, url }
+}
+
+function fieldDisabledAttr(props, state) {
+  return state === 'disabled' || props.disabled === true ? ' disabled' : ''
+}
+
+function fieldReadonlyAttr(props, state) {
+  return state === 'readonly' || props.readonly === true ? ' readonly' : ''
+}
+
+// 控件自身的 style：widget style 在前（保证 --style 永远生效），表单态颜色在后（state 是显式语义）。
+function fieldControlCss(w, state) {
+  // 外层 .w-field 承担 x/y/width/height；内层真实控件必须填满它，否则会缩成浏览器默认尺寸。
+  const fill = 'width:100%;height:100%;box-sizing:border-box'
+  return [fill, styleToCssText(w.style || {}), styleToCssText(fieldStateStyle(state))].filter(Boolean).join(';')
+}
+
+// 表单控件包一层定位盒子：真实 input/textarea/select 是叶子元素，提示文案只能挂在包层里。
+// 提示文案用 top:100% 绝对定位，不参与盒模型；包层仅在需要显示提示时放开 overflow。
+function renderFieldWidget(w, boxStyle, controlHtml) {
+  const hint = fieldHint(w.props || {})
+  const root = `${boxStyle};overflow:${hint ? 'visible' : 'hidden'}`
+  const hintHtml = hint
+    ? `<div class="w-field-hint" style="position:absolute;top:100%;left:0;margin-top:2px;font-size:11px;line-height:1.4;color:${hint.color};max-width:100%;white-space:pre-wrap;word-break:break-word;">${escapeHtml(hint.text)}</div>`
+    : ''
+  return `<div class="w-field" style="${root}">${controlHtml}${hintHtml}</div>`
+}
+
+// ---- 表格 rowActions ----
+const ROW_ACTION_TYPES = ['goto', 'url', 'toggle']
+
+/** 可执行 URL 不进导出页（与 html 容器的净化规则一致），避免 agent 数据变成脚本入口。 */
+const UNSAFE_LINK = /^\s*(javascript|vbscript|data:text\/html)/i
+
+/** `goto:page_x` / `url:https://…` / `toggle:w_1` / `back` → {type, target}；无法识别返回 null。 */
+export function parseRowAction(action) {
+  const raw = typeof action?.action === 'string' ? action.action.trim() : ''
+  if (!raw) return null
+  if (raw === 'back') return { type: 'back', target: '' }
+  const separator = raw.indexOf(':')
+  if (separator <= 0) return null
+  const type = raw.slice(0, separator).trim()
+  const target = raw.slice(separator + 1).trim()
+  if (!ROW_ACTION_TYPES.includes(type) || !target) return null
+  if (type === 'url' && UNSAFE_LINK.test(target)) return null
+  return { type, target }
+}
+
+/**
+ * 操作列宽度：2-3 个小按钮落在 96-132px，4 个按钮给到 144px——再窄一行文字按钮会
+ * 横向溢出单元格（溢出探针会把它记成 render_overflow）。仍按动作数计算，不读文本。
+ */
+export function rowActionColumnWidth(count) {
+  return Math.min(160, Math.max(96, Number(count || 0) * 32 + 16))
 }
 
 // 动作与稳定 id 都注入控件根元素，导出脚本用事件委托处理，不依赖控件类型。
@@ -62,6 +188,8 @@ export function renderArrowSvg(widget) {
  * options.showPageTitle 页标题，默认 true
  * options.fit          窄视口自动缩放，默认 true
  * options.bare         截图模式：无目录树/页标题/画布边框，页面 1:1
+ * options.landingPageId 首屏落地页（hash 优先于它，它优先于项目当前页）
+ * options.probe        注入溢出探针：把 [data-widget-id] 的溢出写回 body[data-render-overflow]
  */
 export function buildExportHtml(project, options = {}) {
   const pages = project.pages || []
@@ -71,6 +199,9 @@ export function buildExportHtml(project, options = {}) {
   const showOutline = bare ? false : options.showOutline !== false
   const showPageTitle = bare ? false : options.showPageTitle !== false
   const fit = bare ? false : options.fit !== false
+  const probe = options.probe === true
+  // 主题令牌只在有值时注入：无 theme 的项目产物与之前逐字节一致。
+  const themeVars = themeCssVariables(project.theme)
 
   const pageMap = Object.fromEntries(pages.map((p) => [p.id, p]))
 
@@ -97,7 +228,8 @@ export function buildExportHtml(project, options = {}) {
 
   const renderWidget = (w) => {
     // 几何与结构默认值在前，widget style 全量透传在后，保证 --style 永远覆盖默认。
-    const style = [
+    // boxStyle 只含几何/图层（表单控件的外层定位盒子要用），style 再拼上 widget style。
+    const boxStyle = [
       `position:absolute`,
       `left:${Number(w.x) || 0}px`,
       `top:${Number(w.y) || 0}px`,
@@ -107,11 +239,10 @@ export function buildExportHtml(project, options = {}) {
       `box-sizing:border-box`,
       `white-space:pre-wrap`,
       `overflow-wrap:anywhere`,
-      `overflow:hidden`,
-      styleToCssText(w.style)
-    ]
-      .filter(Boolean)
-      .join(';')
+      `overflow:hidden`
+    ].filter(Boolean)
+    const style = [...boxStyle, styleToCssText(w.style)].filter(Boolean).join(';')
+    const box = boxStyle.join(';')
 
     const text = escapeHtml(w.props?.text ?? w.props?.label ?? w.props?.placeholder ?? '')
     const type = w.type
@@ -124,10 +255,17 @@ export function buildExportHtml(project, options = {}) {
         return `<div class="w-icon" data-icon="${resolveIconName(props.icon)}" style="${style};display:flex;align-items:center;justify-content:center;color:${escapeAttr(w.style?.color || '#409eff')}">${renderIconSvg(props.icon)}</div>`
       case 'button':
         return `<button class="w-btn" style="${style}">${text || '按钮'}</button>`
-      case 'input':
-        return `<input class="w-input" style="${style}" placeholder="${escapeAttr(w.props?.placeholder || '请输入')}" value="${escapeAttr(w.props?.value || '')}" />`
-      case 'textarea':
-        return `<textarea class="w-textarea" style="${style}" placeholder="${escapeAttr(w.props?.placeholder || '请输入多行文本')}">${escapeHtml(w.props?.value || '')}</textarea>`
+      case 'input': {
+        // 表单态：error/success 只改边框色，disabled/readonly 另有灰底；提示文案绝对定位在框下方。
+        const state = resolveFieldState(props)
+        const control = `<input class="w-input w-field-control" style="${fieldControlCss(w, state)}" placeholder="${escapeAttr(props.placeholder || '请输入')}" value="${escapeAttr(props.value || '')}"${fieldDisabledAttr(props, state)}${fieldReadonlyAttr(props, state)} />`
+        return renderFieldWidget(w, box, control)
+      }
+      case 'textarea': {
+        const state = resolveFieldState(props)
+        const control = `<textarea class="w-textarea w-field-control" style="${fieldControlCss(w, state)}" placeholder="${escapeAttr(props.placeholder || '请输入多行文本')}"${fieldDisabledAttr(props, state)}${fieldReadonlyAttr(props, state)}>${escapeHtml(props.value || '')}</textarea>`
+        return renderFieldWidget(w, box, control)
+      }
       case 'text': {
         // verticalAlign 让指标卡的数值/注释在同一盒子里对齐，不再靠调 y 猜行高。
         const vertical = props.verticalAlign === 'middle' ? 'center' : props.verticalAlign === 'bottom' ? 'flex-end' : props.verticalAlign ? 'flex-start' : ''
@@ -139,10 +277,20 @@ export function buildExportHtml(project, options = {}) {
         return `<div class="w-image" style="${style};display:flex;align-items:center;justify-content:center;background:#f3f4f6;border:1px dashed #d1d5db;color:#9ca3af;font-size:12px;">${w.props?.src ? `<img src="${escapeAttr(w.props.src)}" alt="" style="max-width:100%;max-height:100%;object-fit:contain;" />` : '图片占位'}</div>`
       case 'select': {
         // placeholder 只作为空占位出现，不再和 options 首项重复渲染。
+        // 有 value 且命中某项时选中该项；否则 placeholder 带 selected，避免 Chrome 默认显示下一个可选项。
+        const state = resolveFieldState(props)
         const selectOptions = props.options || ['选项一', '选项二']
         const placeholder = props.placeholder || '请选择'
-        const placeholderHtml = selectOptions.includes(placeholder) ? '' : `<option value="" disabled>${escapeHtml(placeholder)}</option>`
-        return `<select class="w-select" style="${style}">${placeholderHtml}${selectOptions.map((o) => `<option>${escapeHtml(o)}</option>`).join('')}</select>`
+        const current = props.value === null || props.value === undefined ? '' : String(props.value)
+        const selectedIndex = current === '' ? -1 : selectOptions.findIndex((option) => String(option) === current)
+        const placeholderHtml = selectOptions.includes(placeholder)
+          ? ''
+          : `<option value="" disabled${selectedIndex < 0 ? ' selected' : ''}>${escapeHtml(placeholder)}</option>`
+        const optionsHtml = selectOptions
+          .map((option, index) => `<option${index === selectedIndex ? ' selected' : ''}>${escapeHtml(option)}</option>`)
+          .join('')
+        const control = `<select class="w-select w-field-control" style="${fieldControlCss(w, state)}"${fieldDisabledAttr(props, state)}>${placeholderHtml}${optionsHtml}</select>`
+        return renderFieldWidget(w, box, control)
       }
       case 'checkbox':
         return `<label class="w-check" style="${style};display:flex;align-items:center;gap:6px;"><input type="checkbox" ${w.props?.checked ? 'checked' : ''} /> ${text || '复选框'}</label>`
@@ -186,7 +334,7 @@ export function buildExportHtml(project, options = {}) {
       case 'avatar':
         return `<div class="w-avatar" style="${style};border-radius:50%;background:#c0c4cc;color:#fff;display:flex;align-items:center;justify-content:center;font-size:14px;">${escapeHtml(w.props?.text || 'U')}</div>`
       case 'link':
-        return `<a class="w-link" href="${escapeAttr(w.props?.href || '#')}" style="${style};color:#409eff;text-decoration:${w.style?.textDecoration || 'none'};display:flex;align-items:center;">${text || '链接'}</a>`
+        return `<a class="w-link" href="${escapeAttr(w.props?.href || '#')}" style="${style};color:var(--fb-primary,#409eff);text-decoration:${w.style?.textDecoration || 'none'};display:flex;align-items:center;">${text || '链接'}</a>`
       case 'number':
         return `<input class="w-number w-input" type="number" style="${style}" value="${Number(props.value || 0)}" min="${Number(props.min ?? 0)}" max="${Number(props.max ?? 100)}" />`
       case 'slider':
@@ -214,7 +362,10 @@ export function buildExportHtml(project, options = {}) {
     }
   }
 
-  const activePageId = pages.some((page) => page.id === project.currentPageId) ? project.currentPageId : pages[0]?.id || ''
+  // 首屏优先级：hash（运行时）> landingPageId > 项目当前页（firstPage）。
+  const landingPageId = pages.some((page) => page.id === options.landingPageId) ? options.landingPageId : ''
+  const currentPageId = pages.some((page) => page.id === project.currentPageId) ? project.currentPageId : pages[0]?.id || ''
+  const activePageId = landingPageId || currentPageId
 
   const pagesHtml = pages
     .map((page) => {
@@ -234,6 +385,49 @@ export function buildExportHtml(project, options = {}) {
 
   const firstPageId = activePageId
 
+  // 溢出探针（validate --render 用）：只测当前可见页面，load + rAF 后把结果写回
+  // body[data-render-overflow]，无头 Chrome --dump-dom 直接读到。
+  const probeScript = probe
+    ? `  <script>
+    (function () {
+      function readOverflow() {
+        var rows = [];
+        document.querySelectorAll('.page-panel.active [data-widget-id]').forEach(function (node) {
+          // 表单提示文案绝对定位在控件框下方，会撑大包层 scrollHeight 却不是真实溢出；
+          // 这类控件改测内部 .w-field-control 自身的滚动尺寸。
+          var box = node.querySelector('.w-field-control') || node;
+          var dy = box.scrollHeight - box.clientHeight;
+          var dx = box.scrollWidth - box.clientWidth;
+          if (dy > 1 || dx > 1) {
+            var panel = node.closest('.page-panel');
+            rows.push({
+              id: node.getAttribute('data-widget-id'),
+              pageId: panel ? panel.getAttribute('data-page-id') : '',
+              dy: Math.max(0, dy),
+              dx: Math.max(0, dx)
+            });
+          }
+        });
+        document.body.setAttribute('data-render-overflow', JSON.stringify(rows));
+      }
+      function schedule() {
+        var done = false;
+        function run() {
+          if (done) return;
+          done = true;
+          readOverflow();
+        }
+        // 优先 load 后一帧；某些无头渲染不产帧（--dump-dom 可能提前收尾），用定时器兜底。
+        if (window.requestAnimationFrame) window.requestAnimationFrame(run);
+        setTimeout(run, 50);
+      }
+      if (document.readyState === 'complete') schedule();
+      else window.addEventListener('load', schedule);
+    })();
+  </script>
+`
+    : ''
+
   return `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -241,8 +435,9 @@ export function buildExportHtml(project, options = {}) {
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>${escapeHtml(title)}</title>
   <style>
+    ${themeVars ? `:root{${themeVars}}` : ''}
     * { box-sizing: border-box; margin: 0; padding: 0; }
-    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Noto Sans SC', sans-serif; color: #1f2937; background: #f3f4f6; }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Noto Sans SC', sans-serif; color: var(--fb-text, #1f2937); background: var(--fb-bg, #f3f4f6); }
     .layout { display: flex; min-height: 100vh; }
     .sidebar { width: 260px; flex-shrink: 0; background: #fff; border-right: 1px solid #e5e7eb; padding: 16px 12px; position: sticky; top: 0; height: 100vh; overflow: auto; }
     .sidebar h1 { font-size: 16px; margin-bottom: 12px; padding: 0 8px; }
@@ -262,13 +457,21 @@ export function buildExportHtml(project, options = {}) {
     .page-panel { display: none; }
     .page-panel.active { display: block; }
     .page-title { font-size: 18px; font-weight: 600; margin-bottom: 16px; }
-    .page-stage { isolation: isolate; position: relative; background: #fff; border: 1px solid #e5e7eb; border-radius: 8px; box-shadow: 0 4px 16px rgba(0,0,0,.04); margin: 0 auto; overflow: hidden; }
+    .page-stage { isolation: isolate; position: relative; background: var(--fb-surface, #fff); border: 1px solid #e5e7eb; border-radius: 8px; box-shadow: 0 4px 16px rgba(0,0,0,.04); margin: 0 auto; overflow: hidden; }
     .w-pagination button { border:0; border-radius:4px; padding:6px 10px; color:#606266; background:#f4f4f5; cursor:pointer; }
     .w-pagination button.on { background:#409eff; color:white; }
     .w-text { line-height:1.5; padding:4px 0; }
-    .w-btn { border: 1px solid #409eff; background: #409eff; color: #fff; border-radius: 4px; cursor: pointer; }
-    .w-input, .w-textarea, .w-select { border: 1px solid #dcdfe6; border-radius: 4px; padding: 0 12px; width: 100%; height: 100%; font: inherit; }
+    .w-btn { border: 1px solid var(--fb-primary, #409eff); background: var(--fb-primary, #409eff); color: #fff; border-radius: var(--fb-radius, 4px); cursor: pointer; }
+    .w-input, .w-textarea, .w-select { border: 1px solid var(--fb-border, #dcdfe6); border-radius: var(--fb-radius, 4px); padding: 0 12px; width: 100%; height: 100%; font: inherit; font-size: var(--fb-font, 14px); }
     .w-textarea { padding: 8px 12px; resize: none; }
+    /* 表格单元格 link 与 rowActions：小号蓝色文字按钮，动作由导出脚本事件委托处理。 */
+    .cell-link { color: var(--fb-primary, #2563eb); text-decoration: none; cursor: pointer; }
+    .cell-link:hover { text-decoration: underline; }
+    .row-action { display: inline-block; margin-right: 10px; font-size: 12px; line-height: 1.4; color: var(--fb-primary, #2563eb); text-decoration: none; cursor: pointer; white-space: nowrap; }
+    .row-action:last-child { margin-right: 0; }
+    .row-action:hover { text-decoration: underline; }
+    .row-action.is-muted { color: #9ca3af; cursor: default; }
+    .row-action.is-muted:hover { text-decoration: none; }
     .sw { width: 40px; height: 20px; border-radius: 10px; background: #d1d5db; position: relative; display: inline-block; }
     .sw::after { content: ''; position: absolute; width: 16px; height: 16px; border-radius: 50%; background: #fff; top: 2px; left: 2px; transition: .2s; }
     .sw.on { background: #409eff; }
@@ -378,7 +581,34 @@ export function buildExportHtml(project, options = {}) {
         });
         return found;
       }
+      // 表格行操作（rowActions）：goto 切页并同步 hash、url 新窗口、toggle 复用显隐逻辑、back 回退。
       document.addEventListener && document.addEventListener('click', function (event) {
+        var trigger = event.target && event.target.closest ? event.target.closest('.row-action[data-row-action]') : null;
+        if (!trigger) return;
+        event.preventDefault();
+        // 阻止冒泡到表格/控件自身的 [data-action]。
+        event.stopPropagation();
+        var type = trigger.getAttribute('data-row-action');
+        var target = trigger.getAttribute('data-row-target');
+        if (type === 'goto') {
+          if (!target) return;
+          show(target);
+          if (location.hash !== '#page-' + target) {
+            try { history.replaceState(null, '', '#page-' + target); } catch (error) { location.hash = '#page-' + target; }
+          }
+        } else if (type === 'url') {
+          var rowUrl = trigger.getAttribute('data-row-url');
+          if (rowUrl) window.open(rowUrl, '_blank', 'noopener');
+        } else if (type === 'toggle') {
+          var rowNode = widgetById(target);
+          if (rowNode) rowNode.style.display = rowNode.style.display === 'none' ? '' : 'none';
+        } else if (type === 'back') {
+          history.back();
+        }
+      });
+      document.addEventListener && document.addEventListener('click', function (event) {
+        // row-action / cell-link 自己有行为，不再触发表格或控件自身的 action。
+        if (event.target && event.target.closest && event.target.closest('.row-action, .cell-link')) return;
         var trigger = event.target && event.target.closest ? event.target.closest('[data-action]') : null;
         if (!trigger) return;
         var type = trigger.getAttribute('data-action');
@@ -414,16 +644,18 @@ export function buildExportHtml(project, options = {}) {
       if (typeof window !== 'undefined' && window.addEventListener) window.addEventListener('resize', fitStage);
     })();
   </script>
-  <script type="application/json" id="${PROJECT_SCRIPT_ID}">${stringifyProjectDocument(project)}</script>
+${probeScript}  <script type="application/json" id="${PROJECT_SCRIPT_ID}">${stringifyProjectDocument(project)}</script>
 </body>
 </html>`
 }
 
 function renderTableCell(cell, columnAlign) {
-  // 单元格可以是字串，也可以是 {text,color,background,bold,align} 对象。
-  // 后者让状态列上色、操作列做成蓝色链接文字，不必再拿 link 控件叠在表格上。
+  // 单元格可以是字串，也可以是 {text,color,background,bold,align,link} 对象。
+  // link 是 #page-x 时渲染站内 <a href>（导出脚本监听 hashchange 切页），否则新窗口打开。
   if (cell && typeof cell === 'object' && !Array.isArray(cell)) {
     const align = cell.align || columnAlign
+    const rawLink = typeof cell.link === 'string' ? cell.link.trim() : ''
+    const link = rawLink && !UNSAFE_LINK.test(rawLink) ? rawLink : ''
     const cellStyle = [
       align ? `text-align:${align}` : '',
       cell.color ? `color:${cell.color}` : '',
@@ -431,9 +663,26 @@ function renderTableCell(cell, columnAlign) {
       cell.bold ? 'font-weight:600' : '',
       cell.link ? 'cursor:pointer' : ''
     ].filter(Boolean).join(';')
-    return `<td${cellStyle ? ` style="${cellStyle}"` : ''}>${escapeHtml(cell.text ?? '')}</td>`
+    const content = escapeHtml(cell.text ?? '')
+    const body = link
+      ? /^#page-/.test(link)
+        ? `<a class="cell-link" href="${escapeAttr(link)}">${content}</a>`
+        : `<a class="cell-link" href="${escapeAttr(link)}" target="_blank" rel="noopener">${content}</a>`
+      : content
+    return `<td${cellStyle ? ` style="${cellStyle}"` : ''}>${body}</td>`
   }
   return `<td${columnAlign ? ` style="text-align:${columnAlign}"` : ''}>${escapeHtml(String(cell ?? ''))}</td>`
+}
+
+function renderRowAction(action) {
+  const label = escapeHtml(action?.text ?? '')
+  const parsed = parseRowAction(action)
+  // 没写 action 的动作保留文字但不给点击语义，避免“看起来能点其实没反应”。
+  if (!parsed) return `<span class="row-action is-muted" aria-disabled="true">${label}</span>`
+  const attrs = ['class="row-action"', 'role="button"', 'tabindex="0"', `data-row-action="${parsed.type}"`]
+  if (parsed.type === 'url') attrs.push(`data-row-url="${escapeAttr(parsed.target)}"`)
+  else if (parsed.type !== 'back') attrs.push(`data-row-target="${escapeAttr(parsed.target)}"`)
+  return `<a ${attrs.join(' ')}>${label}</a>`
 }
 
 function renderTable(w, style) {
@@ -442,15 +691,35 @@ function renderTable(w, style) {
     ['数据1', '数据2', '数据3'],
     ['数据4', '数据5', '数据6']
   ]
+  const rowActions = Array.isArray(w.props?.rowActions)
+    ? w.props.rowActions.filter((item) => item && typeof item === 'object')
+    : []
   const cellAlign = w.props?.cellAlign === 'center' ? 'center' : w.props?.cellAlign === 'right' ? 'right' : 'left'
   const headAlign = w.props?.headerAlign || 'left'
   // columnAligns 按列覆盖全局 cellAlign，例如数字列右对齐。
   const columnAligns = Array.isArray(w.props?.columnAligns) ? w.props.columnAligns : []
-  const head = columns.map((c) => `<th style="text-align:${headAlign};">${escapeHtml(c)}</th>`).join('')
+  const head = columns.map((c) => `<th style="text-align:${headAlign};">${escapeHtml(c)}</th>`).join('') +
+    (rowActions.length ? `<th class="row-actions-head" style="text-align:${headAlign};">${escapeHtml(w.props?.rowActionsHeader || '操作')}</th>` : '')
   const body = rows
-    .map((r) => `<tr>${columns.map((_, index) => renderTableCell(r?.[index], columnAligns[index] || cellAlign)).join('')}</tr>`)
+    .map((r) => {
+      const cells = columns.map((_, index) => renderTableCell(r?.[index], columnAligns[index] || cellAlign))
+      if (rowActions.length) cells.push(`<td class="row-actions" style="white-space:nowrap;">${rowActions.map(renderRowAction).join('')}</td>`)
+      return `<tr>${cells.join('')}</tr>`
+    })
     .join('')
-  const cols = tableColumnWidths(w).map(width => `<col style="width:${width}px" />`).join('')
+  // 操作列从数据列的可用宽度里让出（最多占 60%），colgroup 始终比列数多一格但总宽不变，避免错位。
+  const widths = tableColumnWidths(w)
+  const widthTotal = widths.reduce((sum, value) => sum + value, 0)
+  const actionWidth = rowActions.length
+    ? Math.min(rowActionColumnWidth(rowActions.length), widthTotal > 0 ? widthTotal * 0.6 : rowActionColumnWidth(rowActions.length))
+    : 0
+  const dataWidths = actionWidth > 0 && widthTotal > 0
+    ? widths.map((value) => Math.round((value * (widthTotal - actionWidth) / widthTotal) * 10) / 10)
+    : widths
+  const cols = [
+    ...dataWidths.map((width) => `<col style="width:${width}px" />`),
+    actionWidth > 0 ? `<col style="width:${Math.round(actionWidth * 10) / 10}px" />` : ''
+  ].filter(Boolean).join('')
   // 表格高度不足会静默裁掉末行，这是最容易“看起来没问题”的错误。autoHeight（默认开）
   // 按表头与行高算出真实高度并补到容器上，绝不小于声明高度。
   const rowHeight = Number(w.props?.rowHeight) || 36

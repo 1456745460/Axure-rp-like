@@ -4,22 +4,49 @@ Agent-native CLI for the Axure-like prototype editor in this repository.
 
 ## Backend
 
-Do not reimplement the editor. Project files are the editor document JSON (`name`, `tree`, `pages`, `currentPageId`). Widget defaults and HTML export call Node:
+Do not reimplement the editor. Project files are the editor document JSON
+(`name`, `tree`, `pages`, `currentPageId`, optional `theme`). Widget defaults and HTML
+export call Node:
 
 ```
-node utils/bridge.mjs types|defaults <type>|export
+node utils/bridge.mjs types|types-full|defaults <type>|icons|export
 ```
 
-`export` reads the project JSON on stdin and prints `buildExportHtml(project)`.
+`export` reads `{"project": {...}, "options": {...}}` on stdin and prints
+`buildExportHtml(project, options)`. Validation probes also go through the same
+renderer (`options.probe`), so Python never estimates what only the browser knows.
 
-Required: Node.js, repository `src/utils/exportHtml.js`. Override the repo root with `PROTOTYPE_DESIGN_ROOT` if the package is not installed from this tree.
+Required: Node.js, repository `src/utils/exportHtml.js`. Override the repo root with
+`PROTOTYPE_DESIGN_ROOT` if the package is not installed from this tree.
 
 ## State
 
-- Project file: editor document only.
+- Project file: editor document only (plus optional `theme` design tokens).
 - Undo/redo (max 60): `~/.cli-anything/prototype-design/sessions/`, never next to the project JSON.
 - One-shot mutations auto-save unless `--dry-run`. REPL does not auto-save.
 
 ## Commands
 
-`project`, `page`, `tree`, `widget`, `export html`, `undo`, `redo`, `status`. No subcommand opens the REPL.
+`project` (`new/open/save/info/theme/sync-chrome`), `page`
+(`add/list/get/rename/switch/duplicate/delete/resize/clear/replace`), `tree`,
+`widget` (`add/set/upsert/find/move/resize/order/clear/remove/list/batch/types/icons/styles`),
+`layout`, `scaffold` (`admin/stats/table/form/state/field`), `validate`
+(`--overlap --render --allow-layer --ignore-widget --fail-on`), `export html|png`
+(`--landing`, `--only`), `serve` (`--detach`), `undo`, `redo`, `status`.
+No subcommand opens the REPL.
+
+## Contracts
+
+- `validate` issues carry `severity`; `ok = errorCount == 0`. Static checks cover
+  geometry, table row overflow and dangling actions; `--render` adds real
+  `scrollHeight/clientHeight` overflows from headless Chrome.
+- `upsert` keeps the old coordinates when `x`/`y` are omitted; `add`/`upsert`/`move`/`resize`
+  report `clamped` + `final` when the canvas clamps them.
+- `widget batch --prune PREFIX` removes widgets this batch did not touch; `--quiet`
+  trims results to `{index, op, id, ok}`.
+- `project.theme` is exported as `:root{--fb-*}` CSS variables; widget `style` may use
+  `var(--fb-primary)` and friends.
+- `table.rowActions` and `cell.link` are real links in the exported HTML and share the
+  widget action delegation (`goto/toggle/url/back`).
+- `input/textarea/select` accept `state` (`default/error/success/disabled/readonly`),
+  `help` and `error`; the hint renders below the box without changing its geometry.

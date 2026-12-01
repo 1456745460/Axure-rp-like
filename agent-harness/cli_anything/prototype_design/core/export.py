@@ -8,6 +8,7 @@ import re
 import shutil
 import tempfile
 import zipfile
+from collections.abc import Sequence
 from typing import Any
 
 from cli_anything.prototype_design.core.project import DocumentError
@@ -46,6 +47,7 @@ def export_png_zip(
     scale: float = 1,
     timeout: float = 60,
     options: dict[str, Any] | None = None,
+    only: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Render every page to PNG and pack a page-tree-shaped zip.
 
@@ -53,22 +55,29 @@ def export_png_zip(
     directory, each page a subdirectory holding ``index.html`` and a same-named
     PNG. The archive root also carries the multi-page ``index.html`` and a
     ``manifest.json`` describing every page.
+
+    ``only`` limits the bundle to the given page ids (repeats and ``a,b`` lists
+    are accepted): the per-page files, the root ``index.html``, its tree and
+    ``manifest.pages`` all shrink to the selection, so re-shooting the two pages
+    you touched costs two Chrome runs instead of twenty. An id that matches no
+    page is a ``DocumentError`` — a silent full export would hide the typo.
     """
     output_path = os.path.abspath(output_path)
     if os.path.exists(output_path) and not overwrite:
         raise DocumentError(f"导出文件已存在，拒绝覆盖：{output_path}。需要覆盖时请加 --overwrite")
     if not project.get("pages"):
         raise DocumentError("项目没有页面，无法导出 PNG")
+    selected = select_pages(project, only)
     engine = browser_tools.find_browser(browser)
     base_options = options or {}
     workdir = tempfile.mkdtemp(prefix="prototype-png-")
     entries: list[dict[str, Any]] = []
     try:
-        index_html = render_html(project, base_options)
+        index_html = render_html(filtered_project(project, selected), base_options)
         index_path = os.path.join(workdir, "index.html")
         _write_text(index_path, index_html)
         records: list[dict[str, Any]] = []
-        for relative_dir, page in page_entries(project):
+        for relative_dir, page in selected_entries(project, selected):
             folder = os.path.join(workdir, "pages", *relative_dir.split("/"))
             os.makedirs(folder, exist_ok=True)
             page_project = {
@@ -119,12 +128,14 @@ def export_png_zip(
             "index": "index.html",
             "pages": records,
         }
+        if only:
+            manifest["only"] = [str(page.get("id")) for page in selected]
         manifest_path = os.path.join(workdir, "manifest.json")
         _write_text(manifest_path, json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
         _write_zip(output_path, index_path, manifest_path, entries)
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
-    return {
+    result: dict[str, Any] = {
         "output": output_path,
         "bytes": os.path.getsize(output_path),
         "format": "png-zip",
@@ -136,6 +147,70 @@ def export_png_zip(
         "manifest": "manifest.json",
         "index": "index.html",
     }
+    if only:
+        result["only"] = [str(page.get("id")) for page in selected]
+    return result
+
+
+def select_pages(project: dict[str, Any], only: Sequence[str] | None = None) -> list[dict[str, Any]]:
+    """Project pages, narrowed to ``only`` (repeatable / comma separated ids)."""
+    pages = [page for page in project.get("pages") or []]
+    if not only:
+        return pages
+    wanted: list[str] = []
+    for raw in only:
+        for piece in str(raw).split(","):
+            piece = piece.strip()
+            if piece and piece not in wanted:
+                wanted.append(piece)
+    if not wanted:
+        raise DocumentError("--only 需要至少一个页面 id")
+    known = {str(page.get("id")) for page in pages}
+    missing = [page_id for page_id in wanted if page_id not in known]
+    if missing:
+        raise DocumentError(f"页面不存在：{'、'.join(missing)}")
+    selected = {page_id for page_id in wanted}
+    return [page for page in pages if str(page.get("id")) in selected]
+
+
+def filtered_project(project: dict[str, Any], pages: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """Same document with ``pages``/``tree``/``currentPageId`` narrowed to the export."""
+    all_pages = project.get("pages") or []
+    if len(pages) == len(all_pages):
+        return project
+    ids = {str(page.get("id")) for page in pages}
+    current = project.get("currentPageId")
+    current = current if str(current) in ids else (pages[0]["id"] if pages else None)
+    return {
+        **project,
+        "pages": list(pages),
+        "tree": _filter_tree(project.get("tree") or [], ids),
+        "currentPageId": current,
+    }
+
+
+def selected_entries(
+    project: dict[str, Any], pages: Sequence[dict[str, Any]] | None = None
+) -> list[tuple[str, dict[str, Any]]]:
+    """``page_entries`` restricted to ``pages`` so zip paths keep the folder shape."""
+    entries = page_entries(project)
+    if pages is None:
+        return entries
+    ids = {str(page.get("id")) for page in pages}
+    return [(path, page) for path, page in entries if str(page.get("id")) in ids]
+
+
+def _filter_tree(nodes: list[dict[str, Any]], wanted: set[str]) -> list[dict[str, Any]]:
+    kept: list[dict[str, Any]] = []
+    for node in nodes:
+        if node.get("type") == "folder":
+            children = _filter_tree(node.get("children") or [], wanted)
+            if children:
+                kept.append({**node, "children": children})
+            continue
+        if str(node.get("pageId")) in wanted:
+            kept.append(node)
+    return kept
 
 
 def page_entries(project: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:

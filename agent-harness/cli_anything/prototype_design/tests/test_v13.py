@@ -174,7 +174,8 @@ def test_overlap_is_container_aware_and_text_overflow_is_reported():
     )
     _text(project, page, "全部项目", 208, 108)
     report = validate_design(project, overlap=True)
-    assert report["issueCount"] == 0, report["issues"]
+    # 1px 级文本溢出现在是 warning，不阻断交付；errorCount 才是门槛。
+    assert report["errorCount"] == 0, report["issues"]
     assert report["ignoredOverlaps"] == 1
     _text(project, page, "另一个浮层", 240, 130, width=120, height=24)
     floating = validate_design(project, overlap=True, ignore_containers=True)

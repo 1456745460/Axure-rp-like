@@ -57,6 +57,44 @@ def find_browser(override: str | None = None) -> str:
     )
 
 
+def dump_dom(browser: str, html_path: str, timeout: float = 60) -> str:
+    """Return the serialized DOM of a local HTML file after scripts have run.
+
+    ``validate --render`` injects a probe that writes its measurements back into
+    ``body[data-render-overflow]``; ``--dump-dom`` is the cheapest way to read
+    that back without a CDP client or an npm dependency. ``--virtual-time-budget``
+    lets the page settle (load + requestAnimationFrame) before Chrome prints.
+    """
+    profile = tempfile.mkdtemp(prefix="prototype-chrome-")
+    url = Path(html_path).resolve().as_uri()
+    command = [
+        browser,
+        "--headless=new",
+        "--disable-gpu",
+        "--hide-scrollbars",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-extensions",
+        f"--user-data-dir={profile}",
+        "--virtual-time-budget=1500",
+        "--dump-dom",
+        url,
+    ]
+    try:
+        completed = subprocess.run(command, capture_output=True, text=True, timeout=timeout, check=False)
+    except subprocess.TimeoutExpired as exc:
+        raise DocumentError(f"浏览器读取 DOM 超时（{timeout}s）：{html_path}") from exc
+    except OSError as exc:
+        raise DocumentError(f"无法启动浏览器：{browser}（{exc}）") from exc
+    finally:
+        shutil.rmtree(profile, ignore_errors=True)
+    stdout = completed.stdout or ""
+    if not stdout.strip():
+        detail = (completed.stderr or "").strip().splitlines()[-3:]
+        raise DocumentError(f"浏览器没有返回 DOM：{html_path}" + (f"（{' | '.join(detail)}）" if detail else ""))
+    return stdout
+
+
 def screenshot(
     browser: str,
     html_path: str,

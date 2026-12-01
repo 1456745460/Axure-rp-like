@@ -6,10 +6,10 @@ cost ~1000 round trips. A batch turns that into one load, one edit, one save.
 
 from __future__ import annotations
 
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 from cli_anything.prototype_design.core.actions import parse_action
-from cli_anything.prototype_design.core.project import DocumentError
+from cli_anything.prototype_design.core.project import DocumentError, current_page, find_page
 from cli_anything.prototype_design.core.widgets import (
     add_widget,
     clear_widget,
@@ -31,13 +31,22 @@ def apply_batch(
     *,
     page_id: str | None = None,
     continue_on_error: bool = False,
+    prune: Sequence[str] | str | None = None,
+    quiet: bool = False,
 ) -> dict[str, Any]:
-    """Run ops in order. Each op is ``{"op": ..., ...}``; ``upsert`` is the default."""
+    """Run ops in order. Each op is ``{"op": ..., ...}``; ``upsert`` is the default.
+
+    ``prune`` deletes widgets from the page whose id starts with one of the given
+    prefixes but that this batch neither added nor upserted — the "I replaced 8
+    texts with one table, drop the leftovers" case. ``quiet`` trims each result to
+    ``{index, op, id, ok}`` so a 47-op run does not dump 40KB of props.
+    """
     if not isinstance(ops, list):
         raise DocumentError("批量操作必须是数组")
     results: list[dict[str, Any]] = []
     warnings: list[str] = []
     failed = 0
+    touched: set[str] = set()
     for index, op in enumerate(ops):
         if not isinstance(op, dict):
             raise DocumentError(f"ops[{index}] 必须是对象")
@@ -46,13 +55,38 @@ def apply_batch(
             raise DocumentError(f"ops[{index}] 的 op 只能是 {'、'.join(BATCH_OPS)}，收到 {kind}")
         try:
             result = _apply_one(project, op, kind, defaults_for, page_id, warnings)
-            results.append({"index": index, "op": kind, "ok": True, "widget": result})
         except DocumentError as exc:
             failed += 1
-            results.append({"index": index, "op": kind, "ok": False, "error": str(exc)})
+            results.append(_failure(index, kind, op, exc, quiet))
             if not continue_on_error:
                 raise DocumentError(f"ops[{index}]（{kind}）失败：{exc}") from exc
-    return {"applied": len(results) - failed, "failed": failed, "results": results, "warnings": warnings}
+            continue
+        if kind in {"add", "upsert"} and isinstance(result, dict) and result.get("id"):
+            touched.add(str(result["id"]))
+        results.append(_success(index, kind, op, result, quiet))
+    pruned = _prune(project, page_id, prune, touched) if prune else []
+    return {
+        "applied": len(results) - failed,
+        "failed": failed,
+        "results": results,
+        "warnings": warnings,
+        "pruned": pruned,
+    }
+
+
+def _success(index: int, kind: str, op: dict[str, Any], result: Any, quiet: bool) -> dict[str, Any]:
+    if not quiet:
+        return {"index": index, "op": kind, "ok": True, "widget": result}
+    widget_id = result.get("id") if isinstance(result, dict) else None
+    return {"index": index, "op": kind, "id": op.get("id") or widget_id, "ok": True}
+
+
+def _failure(index: int, kind: str, op: dict[str, Any], exc: DocumentError, quiet: bool) -> dict[str, Any]:
+    entry: dict[str, Any] = {"index": index, "op": kind}
+    if quiet:
+        entry["id"] = op.get("id")
+    entry.update({"ok": False, "error": str(exc)})
+    return entry
 
 
 def _apply_one(project, op, kind, defaults_for, page_id, warnings) -> dict[str, Any]:
@@ -62,12 +96,13 @@ def _apply_one(project, op, kind, defaults_for, page_id, warnings) -> dict[str, 
             raise DocumentError(f"{kind} 需要 type")
         defaults = defaults_for(str(widget_type))
         action = parse_action(op.get("action")) if op.get("action") not in (None, "") else None
+        auto_height = bool(op.get("autoHeight", op.get("auto_height")))
         if kind == "add":
             return add_widget(
                 project,
                 defaults,
-                op.get("x", 0),
-                op.get("y", 0),
+                op.get("x"),
+                op.get("y"),
                 centered=bool(op.get("centered")),
                 props=op.get("props"),
                 style=op.get("style"),
@@ -77,6 +112,7 @@ def _apply_one(project, op, kind, defaults_for, page_id, warnings) -> dict[str, 
                 height=op.get("height"),
                 widget_id=op.get("id"),
                 warnings=warnings,
+                auto_height=auto_height,
             )
         widget_id = op.get("id")
         if not widget_id:
@@ -85,8 +121,8 @@ def _apply_one(project, op, kind, defaults_for, page_id, warnings) -> dict[str, 
             project,
             defaults,
             str(widget_id),
-            op.get("x", 0),
-            op.get("y", 0),
+            op.get("x"),
+            op.get("y"),
             props=op.get("props"),
             style=op.get("style"),
             action=action,
@@ -95,6 +131,7 @@ def _apply_one(project, op, kind, defaults_for, page_id, warnings) -> dict[str, 
             height=op.get("height"),
             page_id=page_id,
             warnings=warnings,
+            auto_height=auto_height,
         )
     if kind == "set":
         _require(op, "id", kind)
@@ -142,6 +179,55 @@ def _apply_one(project, op, kind, defaults_for, page_id, warnings) -> dict[str, 
         )
     _require(op, "id", kind)
     return remove_widget(project, str(op["id"]), page_id=page_id)
+
+
+def _prune(
+    project: dict[str, Any],
+    page_id: str | None,
+    prefixes: Sequence[str] | str,
+    touched: set[str],
+) -> list[str]:
+    """Delete same-prefix leftovers this batch never wrote; return the removed ids."""
+    wanted = _prefixes(prefixes)
+    if not wanted:
+        return []
+    page = _target_page(project, page_id)
+    kept: list[dict[str, Any]] = []
+    pruned: list[str] = []
+    for widget in page.get("widgets") or []:
+        widget_id = str(widget.get("id") or "")
+        if widget_id not in touched and any(widget_id.startswith(prefix) for prefix in wanted):
+            pruned.append(widget_id)
+            continue
+        kept.append(widget)
+    page["widgets"] = kept
+    return pruned
+
+
+def _prefixes(prefixes: Sequence[str] | str) -> list[str]:
+    if isinstance(prefixes, str):
+        parts = [prefixes]
+    else:
+        parts = [str(item) for item in prefixes]
+    wanted: list[str] = []
+    for part in parts:
+        for piece in str(part).split(","):
+            piece = piece.strip()
+            if piece and piece not in wanted:
+                wanted.append(piece)
+    return wanted
+
+
+def _target_page(project: dict[str, Any], page_id: str | None) -> dict[str, Any]:
+    if page_id:
+        page = find_page(project, page_id)
+        if not page:
+            raise DocumentError(f"页面不存在：{page_id}")
+        return page
+    page = current_page(project)
+    if not page:
+        raise DocumentError("当前没有页面")
+    return page
 
 
 def _require(op: dict[str, Any], key: str, kind: str) -> None:

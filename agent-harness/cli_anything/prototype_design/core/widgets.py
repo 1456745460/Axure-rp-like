@@ -9,21 +9,22 @@ from typing import Any
 from cli_anything.prototype_design.core.actions import action_summary, validate_action
 from cli_anything.prototype_design.core.project import DocumentError, current_page, new_id
 from cli_anything.prototype_design.core.style import prepare_style
+from cli_anything.prototype_design.core.validate import estimated_text_height
 
 # 区分“没传 action”与“显式清除 action”。
 UNSET = object()
 
 
-def list_widgets(project: dict[str, Any], page_id: str | None = None) -> list[dict[str, Any]]:
+def list_widgets(project: dict[str, Any], page_id: str | None = None, brief: bool = False) -> list[dict[str, Any]]:
     page = _page(project, page_id)
-    return [widget_summary(widget) for widget in page.get("widgets") or []]
+    return [widget_summary(widget, brief=brief) for widget in page.get("widgets") or []]
 
 
 def add_widget(
     project: dict[str, Any],
     defaults: dict[str, Any],
-    x: float = 0,
-    y: float = 0,
+    x: float | None = None,
+    y: float | None = None,
     *,
     centered: bool = False,
     props: dict[str, Any] | None = None,
@@ -34,6 +35,7 @@ def add_widget(
     height: float | None = None,
     widget_id: str | None = None,
     warnings: list[str] | None = None,
+    auto_height: bool = False,
 ) -> dict[str, Any]:
     page = _page(project, page_id)
     size = defaults.get("defaultSize") or {}
@@ -43,12 +45,14 @@ def add_widget(
         raise DocumentError(f"控件尺寸无效：{defaults.get('type')}")
     if widget_id and any(item.get("id") == widget_id for item in page.get("widgets") or []):
         raise DocumentError(f"控件 id 已存在：{widget_id}。需要覆盖时用 widget upsert")
-    left = round(x - (target_width / 2 if centered else 0))
-    top = round(y - (target_height / 2 if centered else 0))
-    left = max(0, min(left, int(page["width"]) - target_width))
-    top = max(0, min(top, int(page["height"]) - target_height))
     merged_style = dict(defaults.get("defaultStyle") or {})
     merged_style.update(prepare_style(style, warnings))
+    merged_props = copy.deepcopy(defaults.get("defaultProps") or {})
+    if props:
+        merged_props.update(props)
+    if auto_height:
+        target_height = _auto_height(merged_props, target_width, merged_style, target_height)
+    left, top, clamped = _clamp_point(page, x, y, target_width, target_height, centered=centered)
     widget = {
         "id": widget_id or new_id("w"),
         "type": defaults["type"],
@@ -58,16 +62,14 @@ def add_widget(
         "width": target_width,
         "height": target_height,
         "zIndex": _next_z(page),
-        "props": copy.deepcopy(defaults.get("defaultProps") or {}),
+        "props": merged_props,
         "style": merged_style,
     }
-    if props:
-        widget["props"].update(props)
     validated = validate_action(project, action)
     if validated:
         widget["action"] = validated
     page.setdefault("widgets", []).append(widget)
-    return widget_summary(widget)
+    return _placed(widget, clamped)
 
 
 def set_widget(
@@ -111,9 +113,11 @@ def move_widget(
 ) -> dict[str, Any]:
     page = _page(project, page_id)
     widget = _require_widget(project, widget_id, page["id"])
-    widget["x"] = max(0, min(round(x), int(page["width"]) - int(widget["width"])))
-    widget["y"] = max(0, min(round(y), int(page["height"]) - int(widget["height"])))
-    return widget_summary(widget)
+    target_x = round(x)
+    target_y = round(y)
+    widget["x"] = max(0, min(target_x, int(page["width"]) - int(widget["width"])))
+    widget["y"] = max(0, min(target_y, int(page["height"]) - int(widget["height"])))
+    return _placed(widget, widget["x"] != target_x or widget["y"] != target_y)
 
 
 def resize_widget(
@@ -126,11 +130,19 @@ def resize_widget(
 ) -> dict[str, Any]:
     page = _page(project, page_id)
     widget = _require_widget(project, widget_id, page["id"])
-    widget["width"] = max(1, round(width))
-    widget["height"] = max(1, round(height))
-    widget["x"] = max(0, min(int(widget["x"]), int(page["width"]) - int(widget["width"])))
-    widget["y"] = max(0, min(int(widget["y"]), int(page["height"]) - int(widget["height"])))
-    return widget_summary(widget)
+    old_x, old_y = int(widget["x"]), int(widget["y"])
+    target_width = max(1, round(width))
+    target_height = max(1, round(height))
+    widget["width"] = target_width
+    widget["height"] = target_height
+    widget["x"] = max(0, min(old_x, int(page["width"]) - int(widget["width"])))
+    widget["y"] = max(0, min(old_y, int(page["height"]) - int(widget["height"])))
+    clamped = (
+        widget["x"] != old_x
+        or widget["y"] != old_y
+        or (target_width, target_height) != (round(width), round(height))
+    )
+    return _placed(widget, clamped)
 
 
 def remove_widget(project: dict[str, Any], widget_id: str, *, page_id: str | None = None) -> dict[str, Any]:
@@ -175,8 +187,8 @@ def upsert_widget(
     project: dict[str, Any],
     defaults: dict[str, Any],
     widget_id: str,
-    x: float = 0,
-    y: float = 0,
+    x: float | None = None,
+    y: float | None = None,
     *,
     props: dict[str, Any] | None = None,
     style: dict[str, Any] | None = None,
@@ -186,6 +198,7 @@ def upsert_widget(
     height: float | None = None,
     page_id: str | None = None,
     warnings: list[str] | None = None,
+    auto_height: bool = False,
 ) -> dict[str, Any]:
     """Create the widget if the id is new, otherwise update it in place.
 
@@ -193,6 +206,8 @@ def upsert_widget(
     widget a stable id and the second run becomes an idempotent update.
     ``replace`` discards props/style the new call did not mention (reset to the
     component defaults first), so an old build's leftovers can be cleared.
+    ``x``/``y`` omitted (``None``) keeps the old coordinates, so a style-only
+    re-run never snaps every widget back to the top-left corner.
     """
     page = _page(project, page_id)
     existing = next((item for item in page.get("widgets") or [] if item.get("id") == widget_id), None)
@@ -210,9 +225,8 @@ def upsert_widget(
             height=height,
             widget_id=widget_id,
             warnings=warnings,
+            auto_height=auto_height,
         )
-    existing["x"] = round(x)
-    existing["y"] = round(y)
     if width is not None:
         existing["width"] = max(1, round(width))
     if height is not None:
@@ -229,12 +243,18 @@ def upsert_widget(
             existing.setdefault("props", {}).update(props)
         if prepared:
             existing.setdefault("style", {}).update(prepared)
+    if auto_height:
+        existing["height"] = _auto_height(
+            existing.get("props") or {}, int(existing["width"]), existing.get("style") or {}, int(existing["height"])
+        )
     validated = validate_action(project, action)
     if validated:
         existing["action"] = validated
-    existing["x"] = max(0, min(int(existing["x"]), int(page["width"]) - int(existing["width"])))
-    existing["y"] = max(0, min(int(existing["y"]), int(page["height"]) - int(existing["height"])))
-    return widget_summary(existing)
+    target_x = int(existing["x"]) if x is None else round(x)
+    target_y = int(existing["y"]) if y is None else round(y)
+    existing["x"] = max(0, min(target_x, int(page["width"]) - int(existing["width"])))
+    existing["y"] = max(0, min(target_y, int(page["height"]) - int(existing["height"])))
+    return _placed(existing, existing["x"] != target_x or existing["y"] != target_y)
 
 
 def clear_widget(
@@ -297,8 +317,8 @@ def order_widget(
     return {"widget": widget_summary(widget), "stack": _stack(page)}
 
 
-def widget_summary(widget: dict[str, Any]) -> dict[str, Any]:
-    return {
+def widget_summary(widget: dict[str, Any], brief: bool = False) -> dict[str, Any]:
+    summary = {
         "id": widget.get("id"),
         "type": widget.get("type"),
         "name": widget.get("name"),
@@ -311,6 +331,43 @@ def widget_summary(widget: dict[str, Any]) -> dict[str, Any]:
         "style": widget.get("style") or {},
         "action": action_summary(widget.get("action")),
     }
+    if brief:
+        # 47 个 op 的批量输出有几十 KB；脚本只需要盒子与动作。
+        return {key: summary[key] for key in ("id", "type", "name", "x", "y", "width", "height", "action")}
+    return summary
+
+
+def _placed(widget: dict[str, Any], clamped: bool) -> dict[str, Any]:
+    """Summary plus the two fields every writer needs: was I clamped, where did I land."""
+    return {**widget_summary(widget), "clamped": bool(clamped), "final": {"x": widget.get("x"), "y": widget.get("y")}}
+
+
+def _clamp_point(
+    page: dict[str, Any],
+    x: float | None,
+    y: float | None,
+    width: int,
+    height: int,
+    *,
+    centered: bool = False,
+) -> tuple[int, int, bool]:
+    raw_x = 0.0 if x is None else float(x)
+    raw_y = 0.0 if y is None else float(y)
+    left = round(raw_x - (width / 2 if centered else 0))
+    top = round(raw_y - (height / 2 if centered else 0))
+    final_x = max(0, min(left, int(page["width"]) - width))
+    final_y = max(0, min(top, int(page["height"]) - height))
+    return final_x, final_y, (final_x != left or final_y != top)
+
+
+def _auto_height(props: dict[str, Any], width: int, style: dict[str, Any], height: int) -> int:
+    """Grow the box so the copy is not clipped (same formula validate uses)."""
+    text = props.get("text")
+    if not isinstance(text, str) or not text.strip():
+        return height
+    font_size = float(style.get("fontSize") or 14)
+    needed = estimated_text_height(text, max(1, int(width)), font_size)
+    return max(int(height), int(needed))
 
 
 def _stack(page: dict[str, Any]) -> list[str]:
