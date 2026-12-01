@@ -172,6 +172,16 @@ pub fn write_exported_html(path: String, contents: String) -> Result<(), String>
     std::fs::write(path, contents).map_err(|err| err.to_string())
 }
 
+// zip 走 base64：webview 里 <a download> 不可靠，二进制也不适合当 JSON 数组传。
+#[tauri::command]
+pub fn write_exported_bytes(path: String, contents: String) -> Result<(), String> {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    let bytes = STANDARD
+        .decode(contents.as_bytes())
+        .map_err(|err| format!("zip 数据解码失败：{err}"))?;
+    std::fs::write(path, bytes).map_err(|err| err.to_string())
+}
+
 #[tauri::command]
 pub fn read_text_file(path: String) -> Result<String, String> {
     std::fs::read_to_string(path).map_err(|err| err.to_string())

@@ -11,19 +11,127 @@
 ```bash
 cd agent-harness
 pip install -e .
-cli-anything-prototype-design --help
+```
+
+`pip install -e .` 可能把脚本装到不在 `PATH` 的目录（例如 `~/Library/Python/3.14/bin`）。模块入口始终可用：
+
+```bash
+python3 -m cli_anything.prototype_design --help
 ```
 
 ## 用法
 
+### 推荐流程：脚手架 → 区块 → 校验 → 导出
+
 ```bash
-cli-anything-prototype-design --json project new -o login.json --name 登录稿
-cli-anything-prototype-design --json --project login.json page add 列表
-cli-anything-prototype-design --json --project login.json widget add button --x 24 --y 40 --set text=保存
-cli-anything-prototype-design --json --project login.json export html login.html
+CLI="python3 -m cli_anything.prototype_design"
+
+$CLI --json project new -o app.json --name 管理端
+
+# 深色侧栏 + 顶栏 + 内容区，返回 content 区域坐标
+$CLI --json --project app.json scaffold admin \
+  --name 项目集 --nav 项目集,服务器,JDK,Maven --active 项目集
+
+# 统计卡、列表页、表单页区块，放到 content 区域内
+$CLI --json --project app.json scaffold stats --x 256 --y 184 \
+  --label 全部项目 --value 4 --label 运行中 --value 2
+
+$CLI --json --project app.json scaffold table --x 256 --y 416 --title 项目列表 \
+  --columns "项目名称,类型,服务器,操作" \
+  --row "fast-web|Vite|生产 A|" --row "api|Spring Boot|生产 A|" \
+  --column-width 190 --column-width 110 --column-width 150 --column-width 120
+
+$CLI --json --project app.json scaffold form --x 256 --y 252 --title 基本信息 \
+  --field "项目名称|input|fast-web" --field "类型|select||Vite,Spring Boot"
+
+# 导出前检查越界、表格裁切、空文案
+$CLI --json --project app.json validate
+
+$CLI --json --project app.json export html app.html --overwrite
 ```
 
-无子命令进入 REPL。一次性修改会自动保存；`--dry-run` 不写盘。已存在的文件默认拒绝覆盖，加 `--overwrite`。
+### 基础命令
+
+```bash
+$CLI --json project new -o login.json --name 登录稿
+$CLI --json --project login.json page add 列表
+$CLI --json --project login.json widget add button --x 24 --y 40 --width 120 --height 40 --set text=保存
+$CLI --json --project login.json widget types --with-defaults
+$CLI --json --project login.json widget find --text 保存
+$CLI --json --project login.json widget upsert button save_btn --x 24 --y 40 --width 120 --height 40 --set text=保存
+$CLI --json --project login.json layout align --mode left --reference page
+$CLI --json --project login.json layout distribute --axis vertical --gap 16
+$CLI --json --project login.json widget order save_btn --front
+$CLI --json --project login.json widget add button --id go --x 24 --y 100 --set text=下一步 --action goto:PAGE_ID
+$CLI --json --project login.json export html login.html
+$CLI --json --project login.json export png login.zip --overwrite
+```
+
+### 批量写入与预览
+
+```bash
+# 一次提交多个控件：4 个 op 只读写项目一次
+$CLI --json --project app.json widget batch --file ops.json
+
+# 复制一组控件、按顺序紧密堆叠
+$CLI --json --project app.json layout duplicate --id nav_bg --count 2 --dy 40
+$CLI --json --project app.json layout stack --axis vertical --gap 8
+
+# 本地 HTTP 预览（自己起服务，绕过浏览器对 file:// 的限制）
+$CLI --json --project app.json serve --port 3848
+
+# 要求显式指定项目，避免静默写入上次打开的文件
+$CLI --json --strict-project --project app.json validate
+```
+
+`ops.json` 里每个 op 支持 `add/upsert/set/move/resize/remove/clear/order`；`upsert` 加 `"replace": true` 会丢弃本次未提到的旧 props/style。例如：
+
+```json
+{"ops":[
+  {"op":"upsert","type":"card","id":"nav_bg","x":0,"y":0,"width":224,"height":900,
+   "props":{"title":"","content":""},"style":{"background":"#111827","border":"0","padding":0}},
+  {"op":"upsert","type":"table","id":"tbl","x":256,"y":200,"width":800,"height":200,
+   "props":{"columns":["名称","状态"],"columnAligns":["left","center"],
+            "rows":[["fast-web",{"text":"正常","color":"#059669","background":"#ecfdf5"}]]}}
+]}
+```
+
+表格单元格可以是字符串，也可以是 `{text,color,background,bold,align,link}` 对象——状态列上色、操作列做成链接文字，不必再叠 `link` 控件。
+
+### PNG 压缩包
+
+`export png` 用本机无头 Chrome/Chromium/Edge 逐页截图，zip 内镜像页面目录树：
+
+```text
+app.zip
+├── index.html              # 整站多页 HTML（可点跳转）
+├── manifest.json
+├── 项目集/项目列表/
+│   ├── index.html          # 单页独立 HTML
+│   └── 项目列表.png         # 与画布 1:1
+```
+
+找不到浏览器时会直接报错；用 `--browser` 或 `PROTOTYPE_DESIGN_CHROME` 指定，`--scale 2` 出 @2x 图。
+
+### 交互动作
+
+`--action goto:PAGE_ID` / `toggle:WIDGET_ID` / `back` / `url:https://…` 写入控件；导出 HTML 注入 `data-action` 与事件委托，画布内 `href="#page-xxx"` 也会切页。目标不存在会在写入时直接报错。
+
+完整命令与 33 种控件属性见 `cli_anything/prototype_design/skills/SKILL.md`。
+
+### 行为说明
+
+- 无子命令进入 REPL；一次性修改会自动保存。
+- `--dry-run` 可写在全局位置，也可写在子命令后（`widget add ... --dry-run`），都不写项目文件（`export`/`serve` 仍会生成产物）；`--project`/`--json` 同样支持子命令后位置。
+- 打开导出的 HTML 后，修改写回同目录的新 `.json`（重名 `-2`），`sourcePath` 报告来源；HTML 本身不会被覆盖。
+- 已存在的文件默认拒绝覆盖，加 `--overwrite`。
+- `--style` 是任意 CSS 透传，只有 `position/left/top/right/bottom/width/height/zIndex` 由画布接管；未知键与黑名单键会出现在结果的 `warnings` 里。
+- `--style` 永远覆盖组件默认外观；`card`/`tag` 的 `''` 表示不渲染占位文案。
+- 文本盒模型是 4px 上下内边距 + 1.5 行高（13px 行约需 28px 盒高），`widget types --with-defaults` 的 `box` 与 `validate` 的 `text_overflow` 用同一组常量。
+- `tree delete` 删最后一页会直接报错（不再重建「首页」），需要空项目时加 `--allow-empty` 或 `project new --blank`。
+- `validate --overlap` 把 card/container/dialog/messagebox 包住子控件视为正常层级。
+- 表格 `autoHeight`（默认开启）会按行数撑高，不再裁掉末行；`columnWidthMode=px` 让列宽按像素生效。
+- `page *` 命令吃 page id，`tree *` 命令吃 node id，传错会给出明确报错。
 
 撤销历史在 `~/.cli-anything/prototype-design/sessions/`，不写进项目 JSON。
 

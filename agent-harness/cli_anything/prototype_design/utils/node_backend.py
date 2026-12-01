@@ -45,12 +45,25 @@ def widget_types() -> list[dict]:
     return payload["types"]
 
 
+def widget_types_full() -> list[dict]:
+    """Every widget type with its default props, size and style in one call."""
+    payload = _run("types-full")
+    return payload["types"]
+
+
 def widget_defaults(widget_type: str) -> dict:
     return _run("defaults", widget_type)
 
 
-def render_html(project: dict) -> str:
-    html = _run_text("export", stdin=json.dumps(project, ensure_ascii=False))
+def widget_icons() -> list[str]:
+    """Icon names accepted by the ``icon`` widget (Element Plus icon set)."""
+    payload = _run("icons")
+    return payload["icons"]
+
+
+def render_html(project: dict, options: dict | None = None) -> str:
+    payload = {"project": project, "options": options or {}}
+    html = _run_text("export", stdin=json.dumps(payload, ensure_ascii=False))
     stripped = html.lstrip()
     if not stripped.lower().startswith("<!doctype html>"):
         raise DocumentError("buildExportHtml 没有返回 HTML 文档")

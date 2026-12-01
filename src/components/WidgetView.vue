@@ -5,39 +5,32 @@ import { h } from 'vue'
 import { ElInputNumber, ElSlider, ElRate, ElDatePicker, ElTimePicker, ElPagination, ElBreadcrumb, ElBreadcrumbItem, ElSteps, ElStep } from 'element-plus'
 import { renderArrowSvg, renderFeedbackHtml } from '@/utils/exportHtml'
 import { renderIconSvg } from '@/utils/icons'
+import { styleToObject } from '@/utils/style'
 defineProps({ widget: { type: Object, required: true } })
 
-function innerStyle(w) {
-  const s = w.style || {}
+function innerStyle(w, user) {
   return {
     width: '100%',
     height: '100%',
-    fontSize: s.fontSize ? `${s.fontSize}px` : undefined,
-    color: s.color,
-    background: s.background,
-    borderRadius: s.borderRadius != null ? `${s.borderRadius}px` : undefined,
-    textAlign: s.textAlign,
-    fontWeight: s.fontWeight,
-    fontStyle: s.fontStyle,
-    textDecoration: s.textDecoration,
     whiteSpace: 'pre-wrap',
     overflowWrap: 'anywhere',
-    opacity: s.opacity,
-    border: s.border,
     boxSizing: 'border-box',
     overflow: 'hidden',
     display: 'flex',
     alignItems: 'center',
+    // 任意 CSS 键透传，与导出一致；用户设置永远覆盖组件默认。
+    ...user,
     justifyContent:
-      s.textAlign === 'center' ? 'center' : s.textAlign === 'right' ? 'flex-end' : 'flex-start',
-    padding: '0 8px',
+      user.textAlign === 'center' ? 'center' : user.textAlign === 'right' ? 'flex-end' : 'flex-start',
+    padding: user.padding ?? '0 8px',
     userSelect: 'none',
     pointerEvents: 'none'
   }
 }
 
 function renderWidget(w) {
-  const style = innerStyle(w)
+  const user = styleToObject(w.style || {})
+  const style = innerStyle(w, user)
   const text = w.props?.text ?? ''
 
   switch (w.type) {
@@ -45,7 +38,7 @@ function renderWidget(w) {
     case 'icon':
       return {
         render: () => h('div', {
-          style: { ...style, padding: 0, color: w.style?.color || (w.type === 'icon' ? '#409eff' : '#303133') },
+          style: { ...style, padding: user.padding ?? 0, color: user.color || (w.type === 'icon' ? '#409eff' : '#303133') },
           innerHTML: w.type === 'arrow' ? renderArrowSvg(w) : renderIconSvg(w.props?.icon)
         })
       }
@@ -58,9 +51,9 @@ function renderWidget(w) {
               style: {
                 ...style,
                 border: '1px solid transparent',
-                background: w.style?.background || '#409eff',
-                color: w.style?.color || '#fff',
-                borderRadius: `${w.style?.borderRadius ?? 4}px`,
+                background: user.background || '#409eff',
+                color: user.color || '#fff',
+                borderRadius: user.borderRadius || '4px',
                 justifyContent: 'center',
                 cursor: 'default'
               }
@@ -71,14 +64,21 @@ function renderWidget(w) {
     case 'text':
       return {
         render: () =>
-          h('div', { style: { ...style, display: 'block', lineHeight: 1.5, padding: '4px 0' } }, text || '文本')
+          h('div', {
+            style: {
+              ...style,
+              display: 'block',
+              lineHeight: user.lineHeight ?? 1.5,
+              padding: user.padding ?? '4px 0'
+            }
+          }, text || '文本')
       }
     case 'link':
       return {
         render: () =>
           h(
             'span',
-            { style: { ...style, color: w.style?.color || '#409eff', textDecoration: w.style?.textDecoration || 'none' } },
+            { style: { ...style, color: user.color || '#409eff', textDecoration: user.textDecoration || 'none' } },
             text || '链接'
           )
       }
@@ -95,7 +95,7 @@ function renderWidget(w) {
                 border: '1px dashed #d1d5db',
                 color: '#9ca3af',
                 fontSize: '12px',
-                padding: 0
+                padding: user.padding ?? 0
               }
             },
             w.props?.src
@@ -116,7 +116,7 @@ function renderWidget(w) {
               borderRadius: '4px',
               background: '#fff',
               color: '#c0c4cc',
-              padding: '0 12px'
+              padding: user.padding ?? '0 12px'
             }
           }, w.props?.value || w.props?.placeholder || '请输入')
       }
@@ -133,7 +133,7 @@ function renderWidget(w) {
                 background: '#fff',
                 color: '#c0c4cc',
                 alignItems: 'flex-start',
-                padding: '8px 12px'
+                padding: user.padding ?? '8px 12px'
               }
             },
             w.props?.value || w.props?.placeholder || '请输入多行文本'
@@ -151,7 +151,7 @@ function renderWidget(w) {
                 borderRadius: '4px',
                 background: '#fff',
                 justifyContent: 'space-between',
-                padding: '0 12px',
+                padding: user.padding ?? '0 12px',
                 color: '#a8abb2'
               }
             },
@@ -230,11 +230,11 @@ function renderWidget(w) {
               style: {
                 ...style,
                 justifyContent: 'center',
-                background: w.style?.background || '#ecf5ff',
-                color: w.style?.color || '#409eff',
+                background: user.background || '#ecf5ff',
+                color: user.color || '#409eff',
                 border: '1px solid #d9ecff',
-                borderRadius: `${w.style?.borderRadius ?? 4}px`,
-                fontSize: `${w.style?.fontSize || 12}px`
+                borderRadius: user.borderRadius || '4px',
+                fontSize: user.fontSize || '12px'
               }
             },
             text || '标签'
@@ -246,8 +246,8 @@ function renderWidget(w) {
           h('div', {
             style: {
               ...style,
-              padding: 0,
-              border: 'none',
+              padding: user.padding ?? 0,
+              border: user.border ?? 'none',
               borderTop: '1px solid #e5e7eb',
               height: '0',
               alignSelf: 'center',
@@ -255,7 +255,20 @@ function renderWidget(w) {
             }
           })
       }
-    case 'card':
+    case 'card': {
+      // title/content 的 "" 表示“不要这段文字”，所以用 ?? 而不是 ||；
+      // 两者都为空时只留一个空白容器，不再回退成占位文案。
+      const cardTitle = w.props?.title ?? '卡片标题'
+      const cardContent = w.props?.content ?? '卡片内容'
+      const children = []
+      if (cardTitle !== '') {
+        children.push(h('div', {
+          style: { fontWeight: user.fontWeight || 600, marginBottom: cardContent === '' ? 0 : '8px' }
+        }, cardTitle))
+      }
+      if (cardContent !== '') {
+        children.push(h('div', { style: { color: user.color || '#6b7280', fontSize: '13px', whiteSpace: 'pre-wrap' } }, cardContent))
+      }
       return {
         render: () =>
           h(
@@ -264,20 +277,18 @@ function renderWidget(w) {
               style: {
                 ...style,
                 display: 'block',
-                background: '#fff',
-                border: '1px solid #e5e7eb',
-                borderRadius: '8px',
-                padding: '12px',
-                boxShadow: '0 1px 3px rgba(0,0,0,.06)',
+                background: user.background || '#fff',
+                border: user.border || '1px solid #e5e7eb',
+                borderRadius: user.borderRadius || '8px',
+                padding: user.padding ?? '12px',
+                boxShadow: user.boxShadow || '0 1px 3px rgba(0,0,0,.06)',
                 alignItems: 'stretch'
               }
             },
-            [
-              h('div', { style: { fontWeight: w.style?.fontWeight || 600, marginBottom: '8px' } }, w.props?.title || '卡片标题'),
-              h('div', { style: { color: '#6b7280', fontSize: '13px' } }, w.props?.content || '卡片内容')
-            ]
+            children
           )
       }
+    }
     case 'table': {
       const columns = w.props?.columns || ['列1', '列2', '列3']
       const rows = w.props?.rows || []
@@ -285,7 +296,7 @@ function renderWidget(w) {
         render: () =>
           h(
             'div',
-            { style: { ...style, display: 'block', padding: 0, background: '#fff' } },
+            { style: { ...style, display: 'block', padding: user.padding ?? 0, background: user.background || '#fff' } },
             h('table', {
               style: { width: '100%', height: '100%', borderCollapse: 'collapse', fontSize: '12px' }
             }, [
@@ -310,7 +321,7 @@ function renderWidget(w) {
                   h(
                     'tr',
                     (Array.isArray(r) ? r : []).map((c) =>
-                      h('td', { style: { border: '1px solid #e5e7eb', padding: '6px 8px' } }, String(c))
+                      h('td', { style: { border: '1px solid #e5e7eb', padding: '6px 8px', textAlign: c && c.align, color: c && c.color, background: c && c.background, fontWeight: c && c.bold ? 600 : undefined } }, c && typeof c === 'object' ? String(c.text ?? '') : String(c))
                     )
                   )
                 )
@@ -332,10 +343,10 @@ function renderWidget(w) {
                 display: 'flex',
                 flexDirection: 'column',
                 alignItems: 'stretch',
-                padding: 0,
-                background: '#fff',
-                border: '1px solid #e5e7eb',
-                borderRadius: '4px',
+                padding: user.padding ?? 0,
+                background: user.background || '#fff',
+                border: user.border || '1px solid #e5e7eb',
+                borderRadius: user.borderRadius || '4px',
                 justifyContent: 'flex-start'
               }
             },

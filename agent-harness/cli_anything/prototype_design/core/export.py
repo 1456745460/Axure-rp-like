@@ -1,38 +1,219 @@
-"""Export HTML by calling the editor's buildExportHtml."""
+"""Export HTML, and PNG bundles rendered from the same HTML."""
 
 from __future__ import annotations
 
+import json
 import os
+import re
+import shutil
+import tempfile
+import zipfile
 from typing import Any
 
 from cli_anything.prototype_design.core.project import DocumentError
+from cli_anything.prototype_design.utils import browser as browser_tools
 from cli_anything.prototype_design.utils.node_backend import render_html
 
+_UNSAFE_NAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 
-def export_html(project: dict[str, Any], output_path: str, *, overwrite: bool = False) -> dict[str, Any]:
+
+def export_html(
+    project: dict[str, Any],
+    output_path: str,
+    *,
+    overwrite: bool = False,
+    options: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     output_path = os.path.abspath(output_path)
     if os.path.exists(output_path) and not overwrite:
         raise DocumentError(f"导出文件已存在，拒绝覆盖：{output_path}。需要覆盖时请加 --overwrite")
-    html = render_html(project)
+    html = render_html(project, options)
+    _write_text(output_path, html)
+    return {
+        "output": output_path,
+        "bytes": len(html.encode("utf-8")),
+        "method": "buildExportHtml",
+        "options": options or {},
+    }
+
+
+def export_png_zip(
+    project: dict[str, Any],
+    output_path: str,
+    *,
+    overwrite: bool = False,
+    browser: str | None = None,
+    scale: float = 1,
+    timeout: float = 60,
+    options: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Render every page to PNG and pack a page-tree-shaped zip.
+
+    The archive mirrors the prototype's folder tree: each folder node becomes a
+    directory, each page a subdirectory holding ``index.html`` and a same-named
+    PNG. The archive root also carries the multi-page ``index.html`` and a
+    ``manifest.json`` describing every page.
+    """
+    output_path = os.path.abspath(output_path)
+    if os.path.exists(output_path) and not overwrite:
+        raise DocumentError(f"导出文件已存在，拒绝覆盖：{output_path}。需要覆盖时请加 --overwrite")
+    if not project.get("pages"):
+        raise DocumentError("项目没有页面，无法导出 PNG")
+    engine = browser_tools.find_browser(browser)
+    base_options = options or {}
+    workdir = tempfile.mkdtemp(prefix="prototype-png-")
+    entries: list[dict[str, Any]] = []
+    try:
+        index_html = render_html(project, base_options)
+        index_path = os.path.join(workdir, "index.html")
+        _write_text(index_path, index_html)
+        records: list[dict[str, Any]] = []
+        for relative_dir, page in page_entries(project):
+            folder = os.path.join(workdir, "pages", *relative_dir.split("/"))
+            os.makedirs(folder, exist_ok=True)
+            page_project = {
+                "name": f"{project.get('name') or '原型'} · {page['name']}",
+                "tree": [],
+                "pages": [page],
+                "currentPageId": page["id"],
+            }
+            html = render_html(page_project, {"bare": True})
+            html_path = os.path.join(folder, "index.html")
+            _write_text(html_path, html)
+            # PNG 与目录同名，重名页面得到「首页-2/首页-2.png」而不是「首页-2/首页.png」。
+            png_name = f"{os.path.basename(relative_dir)}.png"
+            png_path = os.path.join(folder, png_name)
+            browser_tools.screenshot(
+                engine,
+                html_path,
+                png_path,
+                int(page.get("width") or 1440),
+                int(page.get("height") or 900),
+                scale=scale,
+                timeout=timeout,
+            )
+            record = {
+                "pageId": str(page["id"]),
+                "pageName": str(page.get("name") or ""),
+                "directory": f"pages/{relative_dir}",
+                "png": f"pages/{relative_dir}/{png_name}",
+                "html": f"pages/{relative_dir}/index.html",
+                "width": int(page.get("width") or 1440),
+                "height": int(page.get("height") or 900),
+            }
+            records.append(record)
+            entries.append(
+                {
+                    **record,
+                    "files": [
+                        (f"pages/{relative_dir}/index.html", html_path),
+                        (f"pages/{relative_dir}/{png_name}", png_path),
+                    ],
+                }
+            )
+        manifest = {
+            "project": project.get("name"),
+            "generatedBy": "cli-anything-prototype-design",
+            "scale": scale,
+            "engine": engine,
+            "index": "index.html",
+            "pages": records,
+        }
+        manifest_path = os.path.join(workdir, "manifest.json")
+        _write_text(manifest_path, json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
+        _write_zip(output_path, index_path, manifest_path, entries)
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+    return {
+        "output": output_path,
+        "bytes": os.path.getsize(output_path),
+        "format": "png-zip",
+        "engine": engine,
+        "scale": scale,
+        "pages": [
+            {key: entry[key] for key in ("pageId", "pageName", "directory", "png", "html")} for entry in entries
+        ],
+        "manifest": "manifest.json",
+        "index": "index.html",
+    }
+
+
+def page_entries(project: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+    """Map pages to tree-shaped directories: ``项目集/首页``, ``服务器/服务器管理``."""
+    pages = {page["id"]: page for page in project.get("pages") or []}
+    entries: list[tuple[str, dict[str, Any]]] = []
+    visited: set[str] = set()
+    root_used: set[str] = set()
+
+    def walk(nodes: list[dict[str, Any]], prefix: str, used: set[str]) -> None:
+        for node in nodes:
+            if node.get("type") == "folder":
+                name = _unique(_safe_name(node.get("label"), "folder"), used)
+                walk(node.get("children") or [], f"{prefix}/{name}" if prefix else name, set())
+                continue
+            page = pages.get(node.get("pageId"))
+            if not page:
+                continue
+            visited.add(page["id"])
+            name = _unique(_safe_name(page.get("name"), "page"), used)
+            entries.append((f"{prefix}/{name}" if prefix else name, page))
+
+    walk(project.get("tree") or [], "", root_used)
+    for page in project.get("pages") or []:
+        if page["id"] in visited:
+            continue
+        name = _unique(_safe_name(page.get("name"), "page"), root_used)
+        entries.append((name, page))
+    return entries
+
+
+def _safe_name(name: Any, fallback: str) -> str:
+    text = _UNSAFE_NAME.sub("_", str(name or "")).strip().strip(".")
+    text = re.sub(r"\s+", " ", text)
+    return text or fallback
+
+
+def _unique(name: str, used: set[str]) -> str:
+    candidate = name
+    index = 2
+    while candidate.lower() in used:
+        candidate = f"{name}-{index}"
+        index += 1
+    used.add(candidate.lower())
+    return candidate
+
+
+def _write_text(path: str, content: str) -> None:
+    directory = os.path.dirname(path)
+    if directory:
+        os.makedirs(directory, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(content)
+
+
+def _write_zip(
+    output_path: str,
+    index_path: str,
+    manifest_path: str,
+    entries: list[dict[str, Any]],
+) -> None:
     directory = os.path.dirname(output_path)
     if directory:
         os.makedirs(directory, exist_ok=True)
-    data = html.encode("utf-8")
     temporary = f"{output_path}.{os.getpid()}.tmp"
     try:
-        with open(temporary, "wb") as handle:
-            handle.write(data)
+        with zipfile.ZipFile(temporary, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.write(index_path, "index.html")
+            archive.write(manifest_path, "manifest.json")
+            for entry in entries:
+                for arcname, path in entry["files"]:
+                    archive.write(path, arcname)
         os.replace(temporary, output_path)
     except OSError as exc:
-        raise DocumentError(f"无法写入导出文件：{output_path}（{exc}）") from exc
+        raise DocumentError(f"无法写入导出压缩包：{output_path}（{exc}）") from exc
     finally:
         if os.path.exists(temporary):
             try:
                 os.remove(temporary)
             except OSError:
                 pass
-    return {
-        "output": output_path,
-        "bytes": len(data),
-        "method": "buildExportHtml",
-    }

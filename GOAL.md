@@ -17,10 +17,10 @@ title: 原型设计工具
 
 - 页面/文件夹目录、组件库、画布编辑（框选、对齐、撤销、快捷键）
 - 自动保存与打开已有项目；也可从磁盘打开 JSON 或本工具导出的 HTML
-- 预览当前草稿；导出项目 JSON 或可再打开的单文件 HTML
+- 预览当前草稿；导出项目 JSON、可再打开的单文件 HTML，或每页 PNG 的 `.zip`（包内按页面目录组织）
 - Mac 上双击 `Axure RP Like.app` 打开原生窗口，不依赖本机 Node
 - GitHub Actions 提供 Mac Apple Silicon `.dmg` 与 Windows NSIS `.exe`；本机不打 Windows
-- Agent 可用 `cli-anything-prototype-design` 读写独立项目 JSON，并导出与界面相同的离线 HTML
+- Agent 可用 `cli-anything-prototype-design` 读写独立项目 JSON：脚手架建桌面向导页骨架、区块化放置列表/表单/指标卡、对齐与分布、任意 CSS 样式、页面复制与尺寸、控件交互动作、导出前校验，并导出与界面相同的离线 HTML 或“页面目录 + PNG”压缩包
 
 ## Non-goals
 

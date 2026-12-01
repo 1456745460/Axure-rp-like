@@ -116,13 +116,17 @@ def test_move_into_self_fails():
         move_node(project, folder["id"], child["id"], "inner")
 
 
-def test_delete_last_page_recreates_home():
+def test_delete_last_page_requires_allow_empty():
     project = create_project()
     only = project["tree"][0]["id"]
-    result = delete_node(project, only)
-    assert result["created"]["page"]["name"] == "首页"
+    with pytest.raises(DocumentError, match="最后一个页面"):
+        delete_node(project, only)
     assert len(project["pages"]) == 1
-    assert project["currentPageId"] == project["pages"][0]["id"]
+
+    result = delete_node(project, only, allow_empty=True)
+    assert result["empty"] is True
+    assert project["pages"] == []
+    assert project["currentPageId"] is None
 
 
 def test_rename_node_syncs_page_name():

@@ -2,6 +2,51 @@ import { paginationState, tableColumnWidths } from './editor.js'
 import { arrowGeometry } from './arrow.js'
 import { renderIconSvg, resolveIconName } from './icons.js'
 import { PROJECT_SCRIPT_ID, stringifyProjectDocument } from './projectFile.js'
+import { styleToCssText } from './style.js'
+
+// 各类型的渲染盒模型（agent 在 CLI 里看不到 CSS，只能靠这张表算文字高度）。
+// 所有值都来自本文件与 WidgetView.vue 的真实渲染，改渲染时必须同步这里。
+export const WIDGET_BOX_MODELS = {
+  text: { padding: '4px 0', lineHeight: 1.5, note: 'props.verticalAlign 支持 top/middle/bottom，文字换行不裁切' },
+  button: { padding: '0 8px', lineHeight: 1.5 },
+  card: { padding: '12px', gap: '8px', note: 'title 与 content 都为 "" 时不渲染任何文字' },
+  table: { padding: '0', lineHeight: 1.5, note: 'autoHeight 会撑高容器，headerHeight/rowHeight 参与计算' },
+  tabs: { padding: '0', headerHeight: 40, bodyPadding: '12px' },
+  alert: { padding: '8px 12px' },
+  message: { padding: '12px 16px' },
+  dialog: { padding: '20px 24px' },
+  messagebox: { padding: '20px 24px' },
+  input: { padding: '0 12px' },
+  textarea: { padding: '8px 12px' },
+  select: { padding: '0 12px' },
+  tag: { padding: '0 10px' },
+  progress: { padding: '0' },
+  container: { padding: '0' }
+}
+
+export const ACTION_TYPES = ['goto', 'toggle', 'back', 'url']
+
+export function normalizeAction(widget) {
+  const raw = widget?.action || widget?.props?.action
+  if (!raw || typeof raw !== 'object') return null
+  const type = String(raw.type || '').trim()
+  if (!ACTION_TYPES.includes(type)) return null
+  const targetId = raw.targetId ?? raw.target ?? null
+  const url = raw.url ?? (type === 'url' ? targetId : null)
+  return { type, targetId, url }
+}
+
+// 动作与稳定 id 都注入控件根元素，导出脚本用事件委托处理，不依赖控件类型。
+function withInteraction(html, widget) {
+  const action = normalizeAction(widget)
+  const attrs = [`data-widget-id="${escapeAttr(widget.id || '')}"`]
+  if (action) {
+    attrs.push(`data-action="${escapeAttr(action.type)}"`)
+    if (action.targetId) attrs.push(`data-action-target="${escapeAttr(action.targetId)}"`)
+    if (action.url) attrs.push(`data-action-url="${escapeAttr(action.url)}"`)
+  }
+  return html.replace(/^(\s*<[a-zA-Z][^\s/>]*)/, (match, tag) => `${tag} ${attrs.join(' ')}`)
+}
 
 export function renderArrowSvg(widget) {
   const { start, shaftEnd, strokeWidth, headPoints } = arrowGeometry(widget)
@@ -10,11 +55,20 @@ export function renderArrowSvg(widget) {
 
 /**
  * 将项目数据导出为可离线打开的多页 HTML（左侧目录树 + 右侧页面内容）
+ *
+ * options.showOutline  左下目录树，默认 true
+ * options.showPageTitle 页标题，默认 true
+ * options.fit          窄视口自动缩放，默认 true
+ * options.bare         截图模式：无目录树/页标题/画布边框，页面 1:1
  */
-export function buildExportHtml(project) {
+export function buildExportHtml(project, options = {}) {
   const pages = project.pages || []
   const tree = project.tree || []
   const title = project.name || '原型导出'
+  const bare = options.bare === true
+  const showOutline = bare ? false : options.showOutline !== false
+  const showPageTitle = bare ? false : options.showPageTitle !== false
+  const fit = bare ? false : options.fit !== false
 
   const pageMap = Object.fromEntries(pages.map((p) => [p.id, p]))
 
@@ -40,27 +94,19 @@ export function buildExportHtml(project) {
   }
 
   const renderWidget = (w) => {
+    // 几何与结构默认值在前，widget style 全量透传在后，保证 --style 永远覆盖默认。
     const style = [
       `position:absolute`,
-      `left:${w.x || 0}px`,
-      `top:${w.y || 0}px`,
-      `width:${w.width || 120}px`,
-      `height:${w.height || 40}px`,
-      `z-index:${w.zIndex || 1}`,
-      w.style?.fontSize ? `font-size:${w.style.fontSize}px` : '',
-      w.style?.color ? `color:${w.style.color}` : '',
-      w.style?.background ? `background:${w.style.background}` : '',
-      w.style?.borderRadius != null ? `border-radius:${w.style.borderRadius}px` : '',
-      w.style?.textAlign ? `text-align:${w.style.textAlign}` : '',
-      w.style?.fontWeight ? `font-weight:${w.style.fontWeight}` : '',
-      w.style?.fontStyle ? `font-style:${w.style.fontStyle}` : '',
-      w.style?.textDecoration ? `text-decoration:${w.style.textDecoration}` : '',
+      `left:${Number(w.x) || 0}px`,
+      `top:${Number(w.y) || 0}px`,
+      `width:${Number(w.width) || 120}px`,
+      `height:${Number(w.height) || 40}px`,
+      `z-index:${Number(w.zIndex) || 1}`,
+      `box-sizing:border-box`,
       `white-space:pre-wrap`,
       `overflow-wrap:anywhere`,
-      w.style?.opacity != null ? `opacity:${w.style.opacity}` : '',
-      w.style?.border ? `border:${w.style.border}` : '',
-      `box-sizing:border-box`,
-      `overflow:hidden`
+      `overflow:hidden`,
+      styleToCssText(w.style)
     ]
       .filter(Boolean)
       .join(';')
@@ -80,24 +126,49 @@ export function buildExportHtml(project) {
         return `<input class="w-input" style="${style}" placeholder="${escapeAttr(w.props?.placeholder || '请输入')}" value="${escapeAttr(w.props?.value || '')}" />`
       case 'textarea':
         return `<textarea class="w-textarea" style="${style}" placeholder="${escapeAttr(w.props?.placeholder || '请输入多行文本')}">${escapeHtml(w.props?.value || '')}</textarea>`
-      case 'text':
-        return `<div class="w-text" style="${style}">${text || '文本'}</div>`
+      case 'text': {
+        // verticalAlign 让指标卡的数值/注释在同一盒子里对齐，不再靠调 y 猜行高。
+        const vertical = props.verticalAlign === 'middle' ? 'center' : props.verticalAlign === 'bottom' ? 'flex-end' : props.verticalAlign ? 'flex-start' : ''
+        const align = w.style?.textAlign === 'center' ? 'center' : w.style?.textAlign === 'right' ? 'flex-end' : 'flex-start'
+        const layout = vertical ? `display:flex;flex-direction:column;justify-content:${vertical};align-items:${align};` : ''
+        return `<div class="w-text" style="${layout}${style}">${text || '文本'}</div>`
+      }
       case 'image':
         return `<div class="w-image" style="${style};display:flex;align-items:center;justify-content:center;background:#f3f4f6;border:1px dashed #d1d5db;color:#9ca3af;font-size:12px;">${w.props?.src ? `<img src="${escapeAttr(w.props.src)}" alt="" style="max-width:100%;max-height:100%;object-fit:contain;" />` : '图片占位'}</div>`
-      case 'select':
-        return `<select class="w-select" style="${style}"><option>${escapeHtml(w.props?.placeholder || '请选择')}</option>${(w.props?.options || ['选项一', '选项二']).map((o) => `<option>${escapeHtml(o)}</option>`).join('')}</select>`
+      case 'select': {
+        // placeholder 只作为空占位出现，不再和 options 首项重复渲染。
+        const selectOptions = props.options || ['选项一', '选项二']
+        const placeholder = props.placeholder || '请选择'
+        const placeholderHtml = selectOptions.includes(placeholder) ? '' : `<option value="" disabled>${escapeHtml(placeholder)}</option>`
+        return `<select class="w-select" style="${style}">${placeholderHtml}${selectOptions.map((o) => `<option>${escapeHtml(o)}</option>`).join('')}</select>`
+      }
       case 'checkbox':
         return `<label class="w-check" style="${style};display:flex;align-items:center;gap:6px;"><input type="checkbox" ${w.props?.checked ? 'checked' : ''} /> ${text || '复选框'}</label>`
       case 'radio':
         return `<label class="w-radio" style="${style};display:flex;align-items:center;gap:6px;"><input type="radio" name="${escapeAttr(w.props?.name || 'r')}" ${w.props?.checked ? 'checked' : ''} /> ${text || '单选'}</label>`
       case 'switch':
         return `<label class="w-switch" style="${style};display:flex;align-items:center;gap:8px;"><span class="sw ${w.props?.checked ? 'on' : ''}"></span>${text || '开关'}</label>`
-      case 'tag':
-        return `<span class="w-tag" style="${style};display:inline-flex;align-items:center;justify-content:center;padding:0 10px;background:#ecf5ff;color:#409eff;border:1px solid #d9ecff;">${text || '标签'}</span>`
+      case 'tag': {
+        // 语义色随 variant 变化；一律放在 ${style} 之前，让 agent 传入的 style 能覆盖。
+        const tagColors = {
+          default: ['#ecf5ff', '#409eff', '#d9ecff'],
+          success: ['#f0f9eb', '#67c23a', '#e1f3d8'],
+          warning: ['#fdf6ec', '#e6a23c', '#faecd8'],
+          danger: ['#fef0f0', '#f56c6c', '#fde2e2'],
+          info: ['#f4f4f5', '#909399', '#e9e9eb']
+        }[props.variant || 'default'] || ['#ecf5ff', '#409eff', '#d9ecff']
+        return `<span class="w-tag" style="display:inline-flex;align-items:center;justify-content:center;padding:0 10px;background:${tagColors[0]};color:${tagColors[1]};border:1px solid ${tagColors[2]};${style}">${text || '标签'}</span>`
+      }
       case 'divider':
         return `<hr class="w-divider" style="${style};border:none;border-top:1px solid #e5e7eb;height:0;margin:0;" />`
-      case 'card':
-        return `<div class="w-card" style="${style};background:#fff;border:1px solid #e5e7eb;border-radius:8px;padding:12px;box-shadow:0 1px 3px rgba(0,0,0,.06);"><div style="font-weight:${w.style?.fontWeight || 600};margin-bottom:8px;">${escapeHtml(w.props?.title || '卡片标题')}</div><div style="color:#6b7280;font-size:13px;">${escapeHtml(w.props?.content || '卡片内容')}</div></div>`
+      case 'card': {
+        // 空字符串表示“不要标题/内容”，所以用 ?? 而非 ||；默认外观全部前置于 style，允许覆盖。
+        const cardTitle = props.title ?? '卡片标题'
+        const cardContent = props.content ?? '卡片内容'
+        const titleHtml = cardTitle === '' ? '' : `<div style="font-weight:${w.style?.fontWeight ?? 600};margin-bottom:${cardContent === '' ? 0 : 8}px;">${escapeHtml(cardTitle)}</div>`
+        const contentHtml = cardContent === '' ? '' : `<div style="color:#6b7280;font-size:13px;">${escapeHtml(cardContent)}</div>`
+        return `<div class="w-card" style="background:#fff;border:1px solid #e5e7eb;border-radius:8px;padding:12px;box-shadow:0 1px 3px rgba(0,0,0,.06);${style}">${titleHtml}${contentHtml}</div>`
+      }
       case 'table':
         return renderTable(w, style)
       case 'tabs':
@@ -138,11 +209,17 @@ export function buildExportHtml(project) {
     }
   }
 
+  const activePageId = pages.some((page) => page.id === project.currentPageId) ? project.currentPageId : pages[0]?.id || ''
+
   const pagesHtml = pages
     .map((page) => {
-      const widgets = [...(page.widgets || [])].sort((a, b) => (a.zIndex || 0) - (b.zIndex || 0)).map((widget, index) => renderWidget({ ...widget, zIndex: index + 1 })).join('\n')
-      return `<section class="page-panel" id="page-${escapeAttr(page.id)}" data-page-id="${escapeAttr(page.id)}">
-        <div class="page-title">${escapeHtml(page.name || '未命名页面')}</div>
+      const widgets = [...(page.widgets || [])]
+        .sort((a, b) => (a.zIndex || 0) - (b.zIndex || 0))
+        .map((widget, index) => withInteraction(renderWidget({ ...widget, zIndex: index + 1 }), widget))
+        .join('\n')
+      // 当前页静态标为 active：没有脚本（截图 iframe、禁用 JS）时也能看到页面。
+      return `<section class="page-panel${page.id === activePageId ? ' active' : ''}" id="page-${escapeAttr(page.id)}" data-page-id="${escapeAttr(page.id)}">
+        ${showPageTitle ? `<div class="page-title">${escapeHtml(page.name || '未命名页面')}</div>` : ''}
         <div class="page-stage" style="width:${page.width || 1440}px;height:${page.height || 900}px;">
           ${widgets}
         </div>
@@ -150,7 +227,7 @@ export function buildExportHtml(project) {
     })
     .join('\n')
 
-  const firstPageId = pages.some(page => page.id === project.currentPageId) ? project.currentPageId : pages[0]?.id || ''
+  const firstPageId = activePageId
 
   return `<!DOCTYPE html>
 <html lang="zh-CN">
@@ -194,21 +271,30 @@ export function buildExportHtml(project) {
     table.export-table { width: 100%; height: 100%; table-layout:fixed; border-collapse: collapse; font-size: 13px; }
     table.export-table th, table.export-table td { border: 1px solid #e5e7eb; padding: 8px; text-align: left; }
     table.export-table th { background: #f9fafb; }
+    /* 窄视口下让画布整体缩放而不是从右侧切掉内容；仅当窗口装不下时生效。 */
+    @media (max-width: 1520px) {
+      .page-panel.active .page-stage { zoom: var(--stage-zoom, 1); }
+    }
     .tabs-head { display: flex; border-bottom: 1px solid #e5e7eb; height: 40px; }
     .tabs-head span { padding: 0 16px; display: flex; align-items: center; color: #6b7280; cursor: pointer; }
     .tabs-head span.on { color: #409eff; border-bottom: 2px solid #409eff; }
     .tabs-body { padding: 12px; color: #6b7280; font-size: 13px; }
+    [data-action] { cursor: pointer; }
+    .layout.no-outline .main { padding: 0; }
+    body.bare { background: #fff; }
+    body.bare .main { padding: 0; }
+    body.bare .page-stage { border: 0; border-radius: 0; box-shadow: none; margin: 0; }
   </style>
 </head>
-<body>
-  <div class="layout">
-    <aside class="sidebar">
+<body${bare ? ' class="bare"' : ''}>
+  <div class="${showOutline ? 'layout' : 'layout no-outline'}">
+    ${showOutline ? `<aside class="sidebar">
       <button id="menu-toggle" aria-label="收起菜单" title="收起菜单" aria-expanded="true">‹</button>
       <h1>${escapeHtml(title)}</h1>
       <ul class="menu-tree">
         ${renderTreeNodes(tree)}
       </ul>
-    </aside>
+    </aside>` : ''}
     <main class="main">
       ${pagesHtml || '<p>暂无页面</p>'}
     </main>
@@ -216,7 +302,7 @@ export function buildExportHtml(project) {
   <script>
     (function () {
       var menuToggle = document.getElementById('menu-toggle');
-      menuToggle.addEventListener('click', function () {
+      if (menuToggle) menuToggle.addEventListener('click', function () {
         var collapsed = menuToggle.parentElement.classList.toggle('collapsed');
         menuToggle.setAttribute('aria-expanded', String(!collapsed));
         menuToggle.setAttribute('aria-label', collapsed ? '展开菜单' : '收起菜单');
@@ -248,7 +334,22 @@ export function buildExportHtml(project) {
       });
       var links = document.querySelectorAll('.page-link');
       var panels = document.querySelectorAll('.page-panel');
+      var mainEl = (document.querySelectorAll('.main') || [])[0];
+      // 画布是固定像素尺寸；视口装不下时整体缩小，避免右侧内容被裁掉。
+      var FIT_ENABLED = ${fit ? 'true' : 'false'}
+      function fitStage() {
+        if (!FIT_ENABLED || !mainEl) return;
+        var avail = mainEl.clientWidth - 48;
+        panels.forEach(function (panel) {
+          var stage = panel.querySelector('.page-stage');
+          if (!stage) return;
+          var width = Number(stage.style.width.replace('px', '')) || 1440;
+          stage.style.setProperty('--stage-zoom', String(Math.min(1, avail / width)));
+        });
+      }
       function show(id) {
+        // 单页产物里 goto 到别的页没有目标；忽略而不是把所有页都藏起来。
+        if (!id || !document.getElementById('page-' + id)) return;
         panels.forEach(function (p) {
           p.classList.toggle('active', p.getAttribute('data-page-id') === id);
         });
@@ -256,6 +357,7 @@ export function buildExportHtml(project) {
           a.classList.toggle('active', a.getAttribute('data-page') === id);
         });
         if (id) history.replaceState(null, '', '#page-' + id);
+        fitStage();
       }
       links.forEach(function (a) {
         a.addEventListener('click', function (e) {
@@ -263,15 +365,70 @@ export function buildExportHtml(project) {
           show(a.getAttribute('data-page'));
         });
       });
+      // 控件动作：goto 切页、toggle 显隐兄弟控件、back 回退、url 新窗口打开。
+      function widgetById(id) {
+        var found = null;
+        document.querySelectorAll('[data-widget-id]').forEach(function (node) {
+          if (!found && node.getAttribute('data-widget-id') === id) found = node;
+        });
+        return found;
+      }
+      document.addEventListener && document.addEventListener('click', function (event) {
+        var trigger = event.target && event.target.closest ? event.target.closest('[data-action]') : null;
+        if (!trigger) return;
+        var type = trigger.getAttribute('data-action');
+        var targetId = trigger.getAttribute('data-action-target');
+        if (type === 'goto') {
+          event.preventDefault();
+          if (targetId) show(targetId);
+        } else if (type === 'toggle') {
+          var node = widgetById(targetId);
+          if (!node) return;
+          node.style.display = node.style.display === 'none' ? '' : 'none';
+        } else if (type === 'back') {
+          event.preventDefault();
+          history.back();
+        } else if (type === 'url') {
+          var url = trigger.getAttribute('data-action-url');
+          if (url) {
+            event.preventDefault();
+            window.open(url, '_blank', 'noopener');
+          }
+        }
+      });
+      // href="#page-xxx" 这类画布内链接也要真的切页，而不只是改 URL。
+      var canListen = typeof window !== 'undefined' && window.addEventListener
+      canListen && window.addEventListener('hashchange', function () {
+        var hashId = (location.hash || '').replace('#page-', '');
+        if (hashId) show(hashId);
+      });
       var hash = (location.hash || '').replace('#page-', '');
       var initial = hash || ${JSON.stringify(firstPageId).replace(/</g, '\\u003c')};
       if (initial) show(initial);
       else if (panels[0]) show(panels[0].getAttribute('data-page-id'));
+      if (typeof window !== 'undefined' && window.addEventListener) window.addEventListener('resize', fitStage);
     })();
   </script>
   <script type="application/json" id="${PROJECT_SCRIPT_ID}">${stringifyProjectDocument(project)}</script>
 </body>
 </html>`
+}
+
+function renderTableCell(cell, columnAlign) {
+  // 单元格可以是字串，也可以是 {text,color,background,bold,align} 对象。
+  // 后者让状态列上色、操作列做成蓝色链接文字，不必再拿 link 控件叠在表格上。
+  if (cell && typeof cell === 'object' && !Array.isArray(cell)) {
+    const align = cell.align || columnAlign
+    const cellStyle = [
+      align ? `text-align:${align}` : '',
+      cell.color ? `color:${cell.color}` : '',
+      cell.background ? `background:${cell.background}` : '',
+      cell.bold ? 'font-weight:600' : '',
+      cell.link ? 'cursor:pointer' : ''
+    ].filter(Boolean).join(';')
+    return `<td${cellStyle ? ` style="${cellStyle}"` : ''}>${escapeHtml(cell.text ?? '')}</td>`
+  }
+  return `<td${columnAlign ? ` style="text-align:${columnAlign}"` : ''}>${escapeHtml(String(cell ?? ''))}</td>`
 }
 
 function renderTable(w, style) {
@@ -280,12 +437,23 @@ function renderTable(w, style) {
     ['数据1', '数据2', '数据3'],
     ['数据4', '数据5', '数据6']
   ]
-  const head = columns.map((c) => `<th>${escapeHtml(c)}</th>`).join('')
+  const cellAlign = w.props?.cellAlign === 'center' ? 'center' : w.props?.cellAlign === 'right' ? 'right' : 'left'
+  const headAlign = w.props?.headerAlign || 'left'
+  // columnAligns 按列覆盖全局 cellAlign，例如数字列右对齐。
+  const columnAligns = Array.isArray(w.props?.columnAligns) ? w.props.columnAligns : []
+  const head = columns.map((c) => `<th style="text-align:${headAlign};">${escapeHtml(c)}</th>`).join('')
   const body = rows
-    .map((r) => `<tr>${columns.map((_, index) => `<td>${escapeHtml(String(r?.[index] ?? ''))}</td>`).join('')}</tr>`)
+    .map((r) => `<tr>${columns.map((_, index) => renderTableCell(r?.[index], columnAligns[index] || cellAlign)).join('')}</tr>`)
     .join('')
   const cols = tableColumnWidths(w).map(width => `<col style="width:${width}px" />`).join('')
-  return `<div style="${style}"><table class="export-table"><colgroup>${cols}</colgroup><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`
+  // 表格高度不足会静默裁掉末行，这是最容易“看起来没问题”的错误。autoHeight（默认开）
+  // 按表头与行高算出真实高度并补到容器上，绝不小于声明高度。
+  const rowHeight = Number(w.props?.rowHeight) || 36
+  const headerHeight = Number(w.props?.headerHeight) || 34
+  const declared = Number(w.height) || 0
+  const needed = headerHeight + rows.length * rowHeight + 2
+  const finalStyle = w.props?.autoHeight === false || needed <= declared ? style : `${style};height:${needed}px`
+  return `<div style="${finalStyle}"><table class="export-table"><colgroup>${cols}</colgroup><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`
 }
 
 export function feedbackColors(variant) {
@@ -301,12 +469,14 @@ export function renderFeedbackHtml(widget) {
   if (widget.type === 'alert') {
     const colors = feedbackColors(props.variant)
     const style = widget.style || {}
-    return `<div class="w-alert" style="width:100%;height:100%;box-sizing:border-box;display:flex;align-items:center;gap:8px;padding:8px 12px;background:${escapeAttr(style.background || colors.background)};color:${escapeAttr(style.color || colors.color)};border:${escapeAttr(style.border || '1px solid ' + colors.border)};border-radius:${Number(style.borderRadius ?? 4)}px;white-space:pre-wrap;"><span>ⓘ</span><div><div>${escapeHtml(props.text || '提示信息')}</div>${props.description ? '<div style="font-size:12px;margin-top:4px;">' + escapeHtml(props.description) + '</div>' : ''}</div></div>`
+    const icon = props.icon ?? 'ⓘ'
+    return `<div class="w-alert" style="width:100%;height:100%;box-sizing:border-box;display:flex;align-items:center;gap:8px;padding:8px 12px;background:${escapeAttr(style.background || colors.background)};color:${escapeAttr(style.color || colors.color)};border:${escapeAttr(style.border || '1px solid ' + colors.border)};border-radius:${Number(style.borderRadius ?? 4)}px;white-space:pre-wrap;${style.fontSize ? 'font-size:' + Number(style.fontSize) + 'px;' : ''}"><span aria-hidden="true">${escapeHtml(icon)}</span><div><div>${escapeHtml(props.text ?? '提示信息')}</div>${props.description ? '<div style="font-size:12px;margin-top:4px;">' + escapeHtml(props.description) + '</div>' : ''}</div></div>`
   }
   if (widget.type === 'loading') return `<div class="w-loading" style="width:100%;height:100%;background:rgba(255,255,255,.9);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;color:#409eff;font-size:14px;"><div class="prototype-loading-spinner"></div><span>${escapeHtml(props.text || '加载中…')}</span></div>`
   if (widget.type === 'message') {
     const colors = feedbackColors(props.variant)
-    return `<div class="w-message" style="width:100%;height:100%;display:flex;align-items:center;gap:10px;padding:12px 16px;border-radius:4px;border:1px solid ${colors.border};background:${colors.background};color:${colors.color};font-size:14px;">ⓘ <span>${escapeHtml(props.text)}</span></div>`
+    const style = widget.style || {}
+    return `<div class="w-message" style="width:100%;height:100%;display:flex;align-items:center;gap:10px;padding:12px 16px;border-radius:${Number(style.borderRadius ?? 4)}px;border:${escapeAttr(style.border || '1px solid ' + colors.border)};background:${escapeAttr(style.background || colors.background)};color:${escapeAttr(style.color || colors.color)};font-size:${Number(style.fontSize ?? 14)}px;">${escapeHtml(props.icon ?? 'ⓘ')} <span>${escapeHtml(props.text ?? '')}</span></div>`
   }
   const button = 'padding:7px 16px;border-radius:4px;font:inherit;cursor:pointer;'
   return `<div class="w-${escapeAttr(widget.type)} feedback-box" style="width:100%;height:100%;display:flex;flex-direction:column;padding:20px 24px;border:1px solid #ebeef5;border-radius:6px;background:white;box-shadow:0 4px 16px #0002;font-size:14px;"><div style="display:flex;justify-content:space-between;font-size:18px;color:#303133;"><span>${escapeHtml(props.title || '提示')}</span><button class="feedback-close" style="border:0;background:none;color:#909399;font-size:20px;cursor:pointer;" aria-label="关闭">×</button></div><div style="flex:1;padding:20px 0;color:#606266;white-space:pre-wrap;overflow:auto;">${escapeHtml(props.content)}</div><div style="display:flex;justify-content:flex-end;gap:12px;"><button class="feedback-cancel" style="${button}background:white;border:1px solid #dcdfe6;color:#606266;">${escapeHtml(props.cancelText || '取消')}</button><button class="feedback-confirm" style="${button}background:#409eff;border:1px solid #409eff;color:white;">${escapeHtml(props.confirmText || '确定')}</button></div></div>`
@@ -333,16 +503,21 @@ function escapeAttr(str) {
   return escapeHtml(str).replace(/'/g, '&#39;')
 }
 
-export function downloadText(filename, contents, mime = 'text/plain;charset=utf-8') {
-  const blob = new Blob([contents], { type: mime })
+export function downloadBlob(filename, blob) {
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url
-  a.download = filename || 'download.txt'
+  a.download = filename || 'download.zip'
   document.body.appendChild(a)
   a.click()
   document.body.removeChild(a)
-  URL.revokeObjectURL(url)
+  // 立刻 revoke 会让部分浏览器（尤其 Safari）取消尚未开始的下载。
+  setTimeout(() => URL.revokeObjectURL(url), 4000)
+}
+
+export function downloadText(filename, contents, mime = 'text/plain;charset=utf-8') {
+  const blob = new Blob([contents], { type: mime })
+  downloadBlob(filename, blob)
 }
 
 export function downloadHtml(filename, html) {

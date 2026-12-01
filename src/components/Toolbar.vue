@@ -41,6 +41,7 @@
           <el-dropdown-menu>
             <el-dropdown-item command="json">导出 JSON</el-dropdown-item>
             <el-dropdown-item command="html">导出 HTML</el-dropdown-item>
+            <el-dropdown-item command="png" divided>导出 PNG 压缩包</el-dropdown-item>
           </el-dropdown-menu>
         </template>
       </el-dropdown>
@@ -72,14 +73,14 @@
 
 <script setup>
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElLoading, ElMessage, ElMessageBox } from 'element-plus'
 import { useProjectStore } from '@/stores/project'
 import { createAutoSaver } from '@/utils/autoSave'
-import { buildExportHtml, downloadHtml, downloadJson } from '@/utils/exportHtml'
+import { buildExportHtml, downloadBlob, downloadHtml, downloadJson } from '@/utils/exportHtml'
 import { DRAFT_KEY } from '@/utils/livePreview'
 import { formatProjectJson, parseProjectDocument } from '@/utils/projectFile'
 import { deleteProject, getProject, listProjects, saveProject } from '@/utils/projectApi'
-import { exportHtmlToFile, exportJsonToFile, isTauri, openPreviewWindow, pickTextFile } from '@/utils/desktop'
+import { exportHtmlToFile, exportJsonToFile, exportZipToFile, isTauri, openPreviewWindow, pickTextFile } from '@/utils/desktop'
 
 const store = useProjectStore()
 const projectName = ref(store.name)
@@ -201,12 +202,13 @@ function onOpenCommand(command) {
 }
 
 function onExportCommand(command) {
-  if (command === 'json' || command === 'html') return exportProject(command)
+  if (command === 'json' || command === 'html' || command === 'png') return exportProject(command)
 }
 
 async function exportProject(kind) {
   store.setName(projectName.value)
   const safe = (store.name || 'prototype').replace(/[\\/:*?"<>|]/g, '_')
+  if (kind === 'png') return exportPngBundle(safe)
   try {
     if (kind === 'json') {
       const json = formatProjectJson(store.toJSON())
@@ -229,6 +231,34 @@ async function exportProject(kind) {
     ElMessage.success('已导出 HTML')
   } catch (error) {
     ElMessage.error(error.message || '导出失败')
+  }
+}
+
+async function exportPngBundle(safe) {
+  const project = store.toJSON()
+  if (!project.pages?.length) {
+    ElMessage.warning('项目没有页面，无法导出 PNG')
+    return
+  }
+  const loading = ElLoading.service({ lock: true, text: '正在导出 PNG 压缩包…', background: 'rgba(255,255,255,.75)' })
+  try {
+    // 截图库与 zip 打包按需加载：只有点 PNG 导出时才下载这块代码。
+    const { exportPngZip } = await import('@/utils/exportPng')
+    const bundle = await exportPngZip(project, {
+      onProgress: ({ index, total, pageName }) => loading.setText(`正在导出 PNG ${index}/${total}：${pageName}`)
+    })
+    const filename = `${safe}.zip`
+    if (isTauri()) {
+      const saved = await exportZipToFile(filename, bundle.bytes)
+      if (saved) ElMessage.success(`已导出 ${bundle.records.length} 页 PNG 压缩包`)
+      return
+    }
+    downloadBlob(filename, bundle.blob)
+    ElMessage.success(`已导出 ${bundle.records.length} 页 PNG 压缩包`)
+  } catch (error) {
+    ElMessage.error(error.message || '导出 PNG 失败')
+  } finally {
+    loading.close()
   }
 }
 

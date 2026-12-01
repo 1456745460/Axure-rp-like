@@ -4,7 +4,7 @@ import { Script } from 'node:vm'
 import { createPinia, setActivePinia } from 'pinia'
 import { useProjectStore, COMPONENT_LIBRARY } from '../src/stores/project.js'
 import { buildExportHtml, renderFeedbackHtml } from '../src/utils/exportHtml.js'
-import { snapPosition, editableFields, parseField, paginationState, widgetsInRect, shouldIgnoreCanvasClipboard, shouldCommitInlineEditorOnFocusOut } from '../src/utils/editor.js'
+import { snapPosition, editableFields, parseField, paginationState, widgetsInRect, tableColumnWidths, shouldIgnoreCanvasClipboard, shouldCommitInlineEditorOnFocusOut } from '../src/utils/editor.js'
 
 function setup() {
   setActivePinia(createPinia())
@@ -311,4 +311,67 @@ test('shared alert rendering includes description and custom colors', () => {
   assert.match(shared, /background:#abcdef/)
   assert.match(shared, /color:#123456/)
   assert.ok(buildExportHtml(store.toJSON()).includes(shared))
+})
+
+test('agent styles win over card and tag defaults and empty copy drops the placeholder', () => {
+  const store = setup()
+  const card = store.addWidgetFromLibrary('card', 0, 0)
+  store.updateWidget(card.id, { props: { title: '', content: '' }, style: { background: '#111827', borderRadius: 0 } })
+  const tag = store.addWidgetFromLibrary('tag', 0, 0)
+  store.updateWidget(tag.id, { props: { variant: 'success', text: '连接正常' } })
+  const html = buildExportHtml(store.toJSON())
+  assert.ok(html.includes('background:#111827'), 'card background must be overridable')
+  assert.ok(html.includes('border-radius:0px'), 'card radius must be overridable')
+  assert.ok(!html.includes('卡片标题') && !html.includes('卡片内容'), 'empty title/content must not fall back')
+  assert.ok(html.includes('#f0f9eb'), 'success tag must use semantic colors')
+})
+
+test('select does not repeat its placeholder when the placeholder is already an option', () => {
+  const store = setup()
+  const select = store.addWidgetFromLibrary('select', 0, 0)
+  store.updateWidget(select.id, { props: { placeholder: '全部类型', options: ['全部类型', 'Vite', 'Spring Boot'] } })
+  const html = buildExportHtml(store.toJSON())
+  assert.equal((html.match(/<option[^>]*>全部类型<\/option>/g) || []).length, 1)
+})
+
+test('table grows to fit every row instead of clipping the last one', () => {
+  const store = setup()
+  const table = store.addWidgetFromLibrary('table', 0, 0)
+  store.updateWidget(table.id, {
+    props: { headerHeight: 34, rowHeight: 36, rows: [['1'], ['2'], ['3'], ['4'], ['5']] }
+  })
+  const html = buildExportHtml(store.toJSON())
+  assert.ok(html.includes('height:216px'), '34 + 5*36 + 2 = 216')
+})
+
+test('px column widths keep declared pixels and give the remainder to the last column', () => {
+  assert.deepEqual(
+    tableColumnWidths({ width: 480, props: { columns: ['a', 'b', 'c'], columnWidths: [200, 100, 80], columnWidthMode: 'px' } }),
+    [200, 100, 180]
+  )
+  assert.deepEqual(
+    tableColumnWidths({ width: 300, props: { columns: ['a', 'b'], columnWidths: [300, 300], columnWidthMode: 'px' } }),
+    [150, 150]
+  )
+  assert.deepEqual(
+    tableColumnWidths({ width: 400, props: { columns: ['a', 'b'], columnWidths: [100, 100] } }),
+    [200, 200]
+  )
+})
+
+test('table cells accept objects for color, background, bold and per-column alignment', () => {
+  const store = setup()
+  const table = store.addWidgetFromLibrary('table', 0, 0)
+  store.updateWidget(table.id, { props: {
+    columns: ['名称', '状态', '操作'],
+    rows: [['a', { text: '正常', color: '#059669', background: '#ecfdf5', bold: true }, { text: '编辑', color: '#2563eb', link: true }]],
+    columnAligns: ['left', 'center', 'right']
+  } })
+  const html = buildExportHtml(store.toJSON())
+  assert.ok(html.includes('color:#059669'))
+  assert.ok(html.includes('background:#ecfdf5'))
+  assert.ok(html.includes('font-weight:600'))
+  assert.ok(html.includes('text-align:center'))
+  assert.ok(html.includes('text-align:right'))
+  assert.ok(!html.includes('[object Object]'))
 })

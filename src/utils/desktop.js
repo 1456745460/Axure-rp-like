@@ -56,6 +56,27 @@ export async function exportJsonToFile(filename, json) {
   return exportTextToFile(filename, json, { name: 'JSON', extensions: ['json'] })
 }
 
+// Tauri 写二进制：zip 以 base64 传输，Rust 侧解码后落盘（webview 里 <a download> 不可靠）。
+export async function exportZipToFile(filename, bytes) {
+  const { save } = await import('@tauri-apps/plugin-dialog')
+  const path = await save({
+    defaultPath: filename,
+    filters: [{ name: 'ZIP 压缩包', extensions: ['zip'] }]
+  })
+  if (!path) return false
+  await invokeCommand('write_exported_bytes', { path, contents: bytesToBase64(bytes) })
+  return true
+}
+
+export function bytesToBase64(bytes) {
+  let binary = ''
+  const chunk = 0x8000
+  for (let index = 0; index < bytes.length; index += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(index, index + chunk))
+  }
+  return btoa(binary)
+}
+
 export async function pickTextFile({ name, extensions, title } = {}) {
   if (isTauri()) {
     const { open } = await import('@tauri-apps/plugin-dialog')

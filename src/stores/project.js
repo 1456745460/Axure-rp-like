@@ -457,7 +457,11 @@ const projectOptions = {
       } else {
         const rows = clone(widget.props.rows || [])
         if (!rows[row]) return
-        rows[row][column] = value
+        const current = rows[row][column]
+        // 对象单元格（{text,color,bg,bold,link…}）只改 text，保留状态色与链接语义。
+        rows[row][column] = current && typeof current === 'object' && !Array.isArray(current)
+          ? { ...current, text: value }
+          : value
         this.updateWidget(widgetId, { props: { rows } })
       }
     },
@@ -518,6 +522,11 @@ const projectOptions = {
       if (!w) return
       if (patch.props) w.props = { ...w.props, ...patch.props }
       if (patch.style) w.style = { ...w.style, ...patch.style }
+      // action 是控件级交互；属性面板改其它字段时不能把它弄丢。
+      if ('action' in patch) {
+        if (patch.action) w.action = { ...patch.action }
+        else delete w.action
+      }
       const keys = ['x', 'y', 'width', 'height', 'zIndex', 'name']
       for (const k of keys) {
         if (patch[k] !== undefined) w[k] = patch[k]

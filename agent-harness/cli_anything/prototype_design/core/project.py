@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import time
 from typing import Any
@@ -17,6 +18,7 @@ DOCUMENT_KEYS = ("name", "tree", "pages", "currentPageId")
 DEFAULT_PAGE_SIZE = {"width": 1440, "height": 900}
 MIN_PAGE_WIDTH = 320
 MIN_PAGE_HEIGHT = 240
+_HTML_PROJECT = re.compile(r"<script\b[^>]*\bid=[\"']prototype-project[\"'][^>]*>([\s\S]*?)</script>", re.IGNORECASE)
 
 
 class DocumentError(Exception):
@@ -28,28 +30,68 @@ def new_id(prefix: str) -> str:
     return f"{prefix}_{millis:x}_{secrets.token_hex(3)}"
 
 
-def create_project(name: str = "未命名项目") -> dict[str, Any]:
+def create_project(name: str = "未命名项目", *, blank: bool = False) -> dict[str, Any]:
+    document: dict[str, Any] = {
+        "name": (name or "").strip() or "未命名项目",
+        "tree": [],
+        "pages": [],
+        "currentPageId": None,
+    }
+    if blank:
+        # 空项目只给 CLI 用：先建目录/页面，避免默认「首页」被反复重建。
+        return document
     page_id = new_id("page")
     page = _page(page_id, "首页")
-    return {
-        "name": (name or "").strip() or "未命名项目",
-        "tree": [_page_node(page)],
-        "pages": [page],
-        "currentPageId": page_id,
-    }
+    document["tree"] = [_page_node(page)]
+    document["pages"] = [page]
+    document["currentPageId"] = page_id
+    return document
 
 
 def load_project(path: str) -> dict[str, Any]:
+    document, _ = load_project_with_kind(path)
+    return document
+
+
+def load_project_with_kind(path: str) -> tuple[dict[str, Any], bool]:
+    """Return the document and whether it came from an exported HTML file."""
     if not os.path.isfile(path):
         raise DocumentError(f"项目文件不存在：{path}")
     try:
         with open(path, encoding="utf-8") as handle:
-            data = json.load(handle)
-    except json.JSONDecodeError as exc:
-        raise DocumentError(f"项目文件不是合法 JSON：{path}（{exc}）") from exc
+            text = handle.read().lstrip("\ufeff")
     except OSError as exc:
         raise DocumentError(f"无法读取项目文件：{path}（{exc}）") from exc
-    return validate_project(data, path)
+    stripped = text.lstrip()
+    is_html = stripped.startswith("<") or stripped.lower().startswith("<!doctype")
+    return validate_project(_parse_document(text, path), path), is_html
+
+
+def derived_json_path(source_path: str) -> str:
+    """HTML is a read-only source: edits are saved to a sibling .json, never back into the HTML."""
+    stem = os.path.splitext(os.path.abspath(source_path))[0]
+    candidate = f"{stem}.json"
+    index = 2
+    while os.path.exists(candidate):
+        candidate = f"{stem}-{index}.json"
+        index += 1
+    return candidate
+
+
+def _parse_document(text: str, path: str) -> Any:
+    """Accept both the project JSON and an exported HTML that embeds it."""
+    stripped = text.lstrip()
+    if stripped.startswith("<") or stripped.lower().startswith("<!doctype"):
+        match = _HTML_PROJECT.search(text)
+        if not match:
+            raise DocumentError(
+                f"此 HTML 不含可编辑的项目数据：{path}（需用本工具或 CLI 新导出的 HTML，内嵌 #prototype-project）"
+            )
+        text = match.group(1).strip()
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise DocumentError(f"项目文件不是合法 JSON：{path}（{exc}）") from exc
 
 
 def save_project(path: str, project: dict[str, Any], *, overwrite: bool = False) -> str:
@@ -91,17 +133,23 @@ def validate_project(data: Any, source: str = "<memory>") -> dict[str, Any]:
         raise DocumentError(f"name 必须是非空字符串：{source}")
     if not isinstance(tree, list):
         raise DocumentError(f"tree 必须是数组：{source}")
-    if not isinstance(pages, list) or not pages:
-        raise DocumentError(f"pages 必须是非空数组：{source}")
-    if not isinstance(current, str) or not current:
-        raise DocumentError(f"currentPageId 必须是非空字符串：{source}")
-    page_ids = []
+    if not isinstance(pages, list):
+        raise DocumentError(f"pages 必须是数组：{source}")
+    page_ids: list[str] = []
     for index, page in enumerate(pages):
         page_ids.append(_validate_page(page, source, index))
     if len(page_ids) != len(set(page_ids)):
         raise DocumentError(f"pages 里有重复 id：{source}")
-    if current not in page_ids:
-        raise DocumentError(f"currentPageId 不在 pages 中：{current}")
+    if not page_ids:
+        # --allow-empty / project new --blank 产出的空项目；currentPageId 用 null 表示无当前页。
+        if current not in (None, ""):
+            raise DocumentError(f"pages 为空时 currentPageId 必须是 null：{source}")
+        current = None
+    else:
+        if not isinstance(current, str) or not current:
+            raise DocumentError(f"currentPageId 必须是非空字符串：{source}")
+        if current not in page_ids:
+            raise DocumentError(f"currentPageId 不在 pages 中：{current}")
     _validate_tree(tree, set(page_ids), source, seen=set())
     return {
         "name": name,
@@ -136,6 +184,36 @@ def list_pages(project: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
+def list_tree(project: dict[str, Any]) -> list[dict[str, Any]]:
+    """Flatten the folder tree so an agent can see node ids without parsing JSON."""
+    rows: list[dict[str, Any]] = []
+    pages = {page["id"]: page for page in project["pages"]}
+
+    def walk(nodes: list[dict[str, Any]], depth: int, path: str) -> None:
+        for node in nodes:
+            label = str(node.get("label") or "")
+            here = f"{path}/{label}" if path else label
+            row: dict[str, Any] = {
+                "id": node.get("id"),
+                "type": node.get("type"),
+                "label": label,
+                "pageId": node.get("pageId"),
+                "depth": depth,
+                "path": here,
+                "childCount": len(node.get("children") or []),
+            }
+            page = pages.get(node.get("pageId")) if node.get("type") == "page" else None
+            if page:
+                row["width"] = page["width"]
+                row["height"] = page["height"]
+                row["widgetCount"] = len(page.get("widgets") or [])
+            rows.append(row)
+            walk(node.get("children") or [], depth + 1, here)
+
+    walk(project.get("tree") or [], 0, "")
+    return rows
+
+
 def current_page(project: dict[str, Any]) -> dict[str, Any] | None:
     return find_page(project, project["currentPageId"])
 
@@ -144,13 +222,119 @@ def find_page(project: dict[str, Any], page_id: str) -> dict[str, Any] | None:
     return next((page for page in project["pages"] if page["id"] == page_id), None)
 
 
-def add_page(project: dict[str, Any], name: str = "新页面", parent_id: str | None = None) -> dict[str, Any]:
-    page = _page(new_id("page"), name.strip() or "新页面")
+def add_page(
+    project: dict[str, Any],
+    name: str = "新页面",
+    parent_id: str | None = None,
+    *,
+    width: float | None = None,
+    height: float | None = None,
+) -> dict[str, Any]:
+    page = _page(new_id("page"), name.strip() or "新页面", width=width, height=height)
     node = _page_node(page)
     project["pages"].append(page)
     _insert_node(project, node, parent_id)
     project["currentPageId"] = page["id"]
     return {"page": _page_summary(project, page), "node": _node_summary(node)}
+
+
+def duplicate_page(
+    project: dict[str, Any],
+    page_id: str,
+    name: str | None = None,
+    *,
+    switch: bool = True,
+) -> dict[str, Any]:
+    """Clone a page with fresh ids, right after the original in the tree.
+
+    原型里重复的侧栏/顶栏不必再逐页重建；控件级动作里指向原页控件的 toggle
+    目标会同时重映射到副本，避免副本上的按钮去开关原页的控件。
+    """
+    source = find_page(project, page_id)
+    if not source:
+        raise DocumentError(f"页面不存在：{page_id}")
+    clone = json.loads(json.dumps(source))
+    clone["id"] = new_id("page")
+    clone["name"] = (name or "").strip() or f"{source['name']} 副本"
+    id_map: dict[str, str] = {}
+    widgets: list[dict[str, Any]] = []
+    for widget in clone.get("widgets") or []:
+        old_id = widget.get("id")
+        widget["id"] = new_id("w")
+        if old_id:
+            id_map[old_id] = widget["id"]
+        widgets.append(widget)
+    clone["widgets"] = widgets
+    for widget in widgets:
+        action = widget.get("action")
+        if isinstance(action, dict) and action.get("type") == "toggle" and action.get("targetId") in id_map:
+            action["targetId"] = id_map[action["targetId"]]
+    project["pages"].append(clone)
+    node = _page_node(clone)
+    source_node = find_page_node(project["tree"], page_id)
+    if source_node:
+        siblings = _siblings_of(project["tree"], source_node["id"])
+        index = next(i for i, item in enumerate(siblings) if item["id"] == source_node["id"])
+        siblings.insert(index + 1, node)
+    else:
+        project["tree"].append(node)
+    if switch:
+        project["currentPageId"] = clone["id"]
+    return {
+        "page": _page_summary(project, clone),
+        "node": _node_summary(node),
+        "widgetCount": len(widgets),
+        "sourcePageId": page_id,
+    }
+
+
+def delete_page(project: dict[str, Any], page_id: str, *, allow_empty: bool = False) -> dict[str, Any]:
+    page = find_page(project, page_id)
+    if not page:
+        raise DocumentError(f"页面不存在：{page_id}")
+    remaining = [item for item in project["pages"] if item["id"] != page_id]
+    if not remaining and not allow_empty:
+        raise DocumentError(
+            "不能删除最后一个页面：项目至少要有一页。需要空项目时加 --allow-empty（或用 project new --blank 新建）。"
+        )
+    project["pages"] = remaining
+    node = find_page_node(project["tree"], page_id)
+    if node:
+        _remove_node(project["tree"], node["id"])
+    if project["currentPageId"] == page_id:
+        project["currentPageId"] = remaining[0]["id"] if remaining else None
+    return {
+        "deletedPage": {"id": page["id"], "name": page["name"], "widgetCount": len(page.get("widgets") or [])},
+        "currentPageId": project["currentPageId"],
+        "empty": not remaining,
+    }
+
+
+def resize_page(
+    project: dict[str, Any], page_id: str, *, width: float | None = None, height: float | None = None
+) -> dict[str, Any]:
+    page = _require_page(project, page_id)
+    if width is None and height is None:
+        raise DocumentError("page resize 至少需要 --width 或 --height")
+    target_width = int(width) if width is not None else int(page["width"])
+    target_height = int(height) if height is not None else int(page["height"])
+    if target_width < MIN_PAGE_WIDTH or target_height < MIN_PAGE_HEIGHT:
+        raise DocumentError(f"页面尺寸不能小于 {MIN_PAGE_WIDTH}×{MIN_PAGE_HEIGHT}")
+    page["width"], page["height"] = target_width, target_height
+    overflow = [
+        widget.get("id")
+        for widget in page.get("widgets") or []
+        if int(widget.get("x") or 0) + int(widget.get("width") or 0) > target_width
+        or int(widget.get("y") or 0) + int(widget.get("height") or 0) > target_height
+    ]
+    return {**_page_summary(project, page), "outOfBounds": overflow}
+
+
+def clear_page(project: dict[str, Any], page_id: str) -> dict[str, Any]:
+    page = _require_page(project, page_id)
+    removed = len(page.get("widgets") or [])
+    page["widgets"] = []
+    return {"page": _page_summary(project, page), "removed": removed}
 
 
 def rename_page(project: dict[str, Any], page_id: str, name: str) -> dict[str, Any]:
@@ -216,18 +400,26 @@ def move_node(project: dict[str, Any], node_id: str, target_id: str, position: s
     return _node_summary(removed)
 
 
-def delete_node(project: dict[str, Any], node_id: str) -> dict[str, Any]:
+def delete_node(project: dict[str, Any], node_id: str, *, allow_empty: bool = False) -> dict[str, Any]:
     node = _require_node(project, node_id)
-    page_ids = _collect_page_ids(node)
+    page_ids = set(_collect_page_ids(node))
+    remaining = [page for page in project["pages"] if page["id"] not in page_ids]
+    if page_ids and not remaining and not allow_empty:
+        # 先拦再改：否则删完再报错，project 已经少了一页（只是没写盘）。
+        raise DocumentError(
+            "不能删除最后一个页面：项目至少要有一页。需要空项目时加 --allow-empty（或用 project new --blank 新建）。"
+        )
     removed = _remove_node(project["tree"], node_id)
     if page_ids:
-        project["pages"] = [page for page in project["pages"] if page["id"] not in page_ids]
-    if not find_page(project, project["currentPageId"]):
+        project["pages"] = remaining
+    if project["currentPageId"] not in {page["id"] for page in project["pages"]}:
         project["currentPageId"] = project["pages"][0]["id"] if project["pages"] else None
-    created = None
-    if not project["pages"]:
-        created = add_page(project, "首页")
-    return {"deleted": _node_summary(removed or node), "created": created}
+    return {
+        "deleted": _node_summary(removed or node),
+        "created": None,
+        "empty": not project["pages"],
+        "pageCount": len(project["pages"]),
+    }
 
 
 def find_node(nodes: list[dict[str, Any]], node_id: str) -> dict[str, Any] | None:
@@ -250,12 +442,12 @@ def find_page_node(nodes: list[dict[str, Any]], page_id: str) -> dict[str, Any] 
     return None
 
 
-def _page(page_id: str, name: str) -> dict[str, Any]:
+def _page(page_id: str, name: str, *, width: float | None = None, height: float | None = None) -> dict[str, Any]:
     return {
         "id": page_id,
         "name": name,
-        "width": DEFAULT_PAGE_SIZE["width"],
-        "height": DEFAULT_PAGE_SIZE["height"],
+        "width": int(width) if width is not None else DEFAULT_PAGE_SIZE["width"],
+        "height": int(height) if height is not None else DEFAULT_PAGE_SIZE["height"],
         "widgets": [],
     }
 
@@ -275,10 +467,13 @@ def _insert_node(project: dict[str, Any], node: dict[str, Any], parent_id: str |
         project["tree"].append(node)
         return
     parent = find_node(project["tree"], parent_id)
-    if parent and parent.get("type") == "folder":
-        parent.setdefault("children", []).append(node)
-        return
-    project["tree"].append(node)
+    if not parent:
+        if find_page(project, parent_id):
+            raise DocumentError(f"{parent_id} 是 page id，--parent 需要 folder 的 node id。用 tree list 查看节点。")
+        raise DocumentError(f"父文件夹不存在：{parent_id}。用 tree list 查看 node id。")
+    if parent.get("type") != "folder":
+        raise DocumentError(f"父节点不是文件夹：{parent_id}。--parent 需要 folder 的 node id。")
+    parent.setdefault("children", []).append(node)
 
 
 def _require_page(project: dict[str, Any], page_id: str) -> dict[str, Any]:
@@ -291,8 +486,28 @@ def _require_page(project: dict[str, Any], page_id: str) -> dict[str, Any]:
 def _require_node(project: dict[str, Any], node_id: str) -> dict[str, Any]:
     node = find_node(project["tree"], node_id)
     if not node:
+        # page id 与 node id 长得很像，传错时给一句能救回来的人话而不是 None 崩溃。
+        if find_page(project, node_id):
+            raise DocumentError(
+                f"{node_id} 是 page id，tree 命令需要 node id。用 page list 或 tree 查看节点。"
+            )
         raise DocumentError(f"目录节点不存在：{node_id}")
     return node
+
+
+def page_detail(project: dict[str, Any], page_id: str) -> dict[str, Any]:
+    """Full page including its widgets, for callers that need to edit in place."""
+    page = find_page(project, page_id)
+    if not page:
+        raise DocumentError(f"页面不存在：{page_id}")
+    return {
+        "id": page["id"],
+        "name": page["name"],
+        "width": page["width"],
+        "height": page["height"],
+        "widgets": page.get("widgets") or [],
+        "current": page["id"] == project["currentPageId"],
+    }
 
 
 def _remove_node(nodes: list[dict[str, Any]], node_id: str) -> dict[str, Any] | None:

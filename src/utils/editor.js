@@ -98,5 +98,13 @@ export function tableColumnWidths(widget) {
   if (!columns.length) return []
   const raw = columns.map((_, index) => Math.max(40, Number(widget.props.columnWidths?.[index]) || widget.width / columns.length))
   const total = raw.reduce((sum, width) => sum + width, 0)
+  // px 模式：保留声明的像素值（剩余宽度补给最后一列，超宽时等比压缩），供需要精确对齐操作列的列表页使用。
+  // 默认仍是 weight 模式，编辑器 GUI 的拖拽列宽依赖它，行为保持不变。
+  if (widget.props.columnWidthMode === 'px') {
+    if (total <= widget.width) {
+      const rest = widget.width - total
+      return raw.map((width, index) => (index === raw.length - 1 ? width + rest : width))
+    }
+  }
   return raw.map(width => width * widget.width / total)
 }

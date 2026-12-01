@@ -11,7 +11,7 @@
       </tr></thead>
       <tbody><tr v-for="(row, rowIndex) in rows" :key="rowIndex">
         <td v-for="(_, columnIndex) in columns" :key="columnIndex">
-          <textarea :aria-label="`第 ${rowIndex + 1} 行第 ${columnIndex + 1} 列`" :value="row[columnIndex] ?? ''" rows="1" @input="store.updateTableCell(widget.id, rowIndex, columnIndex, $event.target.value)" @keydown.esc="blurCell" />
+          <textarea :aria-label="`第 ${rowIndex + 1} 行第 ${columnIndex + 1} 列`" :value="cellText(row[columnIndex])" rows="1" @input="store.updateTableCell(widget.id, rowIndex, columnIndex, $event.target.value)" @keydown.esc="blurCell" />
         </td>
         <td class="row-actions"><button type="button" :aria-label="`在第 ${rowIndex + 1} 行后新增`" title="在当前行后新增" @click="store.insertTableRow(widget.id, rowIndex)">+</button><button type="button" :aria-label="`删除第 ${rowIndex + 1} 行`" title="删除当前行" @click="store.deleteTableRow(widget.id, rowIndex)">−</button></td>
       </tr></tbody>
@@ -33,6 +33,8 @@ const textStyle = computed(() => ({ fontSize: `${props.widget.style?.fontSize ||
   color: props.widget.style?.color, fontWeight: props.widget.style?.fontWeight,
   fontStyle: props.widget.style?.fontStyle, textDecoration: props.widget.style?.textDecoration }))
 let resizing = null
+// 对象单元格（带颜色/加粗）在编辑器里只展示文本，改字会退化为纯字符串。
+function cellText(cell) { return cell && typeof cell === 'object' ? String(cell.text ?? '') : String(cell ?? '') }
 function blurCell(event) { event.target.blur() }
 function startResize(event, column) {
   finishResize()

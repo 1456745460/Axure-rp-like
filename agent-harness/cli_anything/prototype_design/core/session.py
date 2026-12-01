@@ -12,7 +12,8 @@ from typing import Any, Callable, TypeVar
 from cli_anything.prototype_design.core.project import (
     DOCUMENT_KEYS,
     DocumentError,
-    load_project,
+    derived_json_path,
+    load_project_with_kind,
     save_project,
     validate_project,
 )
@@ -65,6 +66,7 @@ class Session:
     def __init__(self) -> None:
         self.project: dict[str, Any] | None = None
         self.project_path: str | None = None
+        self.source_path: str | None = None
         self._past: list[dict[str, Any]] = []
         self._future: list[dict[str, Any]] = []
         self._modified = False
@@ -84,6 +86,7 @@ class Session:
     def set_project(self, project: dict[str, Any], path: str, *, reset_history: bool = False) -> None:
         self.project = validate_project(project, path)
         self.project_path = os.path.abspath(path)
+        self.source_path = None
         self._modified = False
         if reset_history:
             self._past = []
@@ -92,8 +95,11 @@ class Session:
             self._load_history()
 
     def open_path(self, path: str) -> dict[str, Any]:
-        project = load_project(path)
-        self.set_project(project, path)
+        project, is_html = load_project_with_kind(path)
+        # 导出 HTML 只作为读取来源：写回同目录的 .json，绝不覆盖 HTML 本身。
+        target = derived_json_path(path) if is_html else path
+        self.set_project(project, target)
+        self.source_path = os.path.abspath(path) if is_html else None
         return project
 
     def mutate(self, fn: Callable[[dict[str, Any]], T]) -> T:
@@ -152,6 +158,7 @@ class Session:
         return {
             "open": True,
             "projectPath": self.project_path,
+            "sourcePath": self.source_path,
             "modified": self._modified,
             "canUndo": bool(self._past),
             "canRedo": bool(self._future),

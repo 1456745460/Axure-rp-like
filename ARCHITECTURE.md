@@ -19,6 +19,7 @@ parent: goal
 - **磁盘文件只入库、不改成文件编辑器。** 打开 JSON/HTML 丢掉库 `id`，随后自动保存成项目库新记录。HTML 内嵌与 JSON 导出相同的文档（`#prototype-project`），这样能再打开；不解析渲染后的 DOM。旧版或外来 HTML 没有这块数据则失败。
 - **桌面窗口关掉 Tauri 原生拖放。** 编辑器用 HTML5 DnD；`dragDropEnabled` 保持 false，详见 desktop-tauri。
 - **Agent CLI 是第三条路径，不进两套库。** `agent-harness` 读写独立 JSON（字段与编辑器文档同形），HTML 导出调用现有 `buildExportHtml`，不重写渲染器。编辑器可以从磁盘打开这些 JSON，以及带内嵌文档的 HTML。详见 agent-cli。
+- **PNG 导出两条路径，同一种 zip 结构。** CLI 的 `export png` 用本机无头浏览器截图；应用内的「导出 PNG 压缩包」用前端 `modern-screenshot` 把每页导出 HTML 栅格化（浏览器与 Tauri WebView 都能跑），再加最小 store 模式 zip 写入器。两条路径都镜像页面目录树；CLI 找不到 Chrome/Chromium/Edge 时直接失败，不产出缺图压缩包。
 
 ## Invariants
 
