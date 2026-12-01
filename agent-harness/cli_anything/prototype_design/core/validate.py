@@ -11,7 +11,7 @@ import unicodedata
 from typing import Any
 
 EMPTY_TEXT_TYPES = ("text", "button", "link", "tag")
-CONTAINER_TYPES = ("card", "container", "dialog", "messagebox")
+CONTAINER_TYPES = ("card", "container", "dialog", "messagebox", "html")
 DEFAULT_HEADER_HEIGHT = 34
 DEFAULT_ROW_HEIGHT = 36
 TEXT_PADDING_VERTICAL = 8

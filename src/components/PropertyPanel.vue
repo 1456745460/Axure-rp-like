@@ -91,6 +91,19 @@
           <IconPicker :key="widget.id" :model-value="widget.props.icon" @update:model-value="v => patchProp('icon', v)" />
         </el-form-item>
 
+        <template v-if="hasProp('html')">
+          <el-form-item label="HTML 代码">
+            <el-input
+              class="html-code"
+              :model-value="widget.props.html"
+              type="textarea"
+              :rows="8"
+              spellcheck="false"
+              @update:model-value="(v) => patchProp('html', v)"
+            />
+          </el-form-item>
+          <p class="control-hint">{{ htmlHint }}</p>
+        </template>
         <template v-if="hasProp('text')">
           <el-form-item label="文本">
             <el-input
@@ -271,9 +284,11 @@
 import { computed, ref, watch } from 'vue'
 import { DArrowLeft, DArrowRight } from '@element-plus/icons-vue'
 import { useProjectStore } from '@/stores/project'
+import { HTML_WIDGET_HINT } from '@/utils/htmlContent'
 import IconPicker from './IconPicker.vue'
 
 const store = useProjectStore()
+const htmlHint = HTML_WIDGET_HINT
 const collapsed = ref(false)
 const extraLabels = { value: '值', min: '最小值', max: '最大值', total: '总条数', pageSize: '每页条数', currentPage: '当前页', active: '当前步骤 / 标签（从 0 开始）' }
 const widget = computed(() => store.selectedWidget)
@@ -360,6 +375,7 @@ function renamePage(name) {
 }
 .selection-note { padding:8px; margin-bottom:10px; font-size:12px; color:#409eff; background:#ecf5ff; border-radius:4px; }
 .control-hint { margin:0 0 12px; color:#909399; font-size:12px; line-height:1.6; }
+.html-code :deep(textarea) { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.55; }
 .arrow-stroke-control { display:flex; align-items:center; gap:12px; width:100%; }
 .arrow-stroke-control :deep(.el-slider) { flex:1; min-width:0; margin:0 8px; }
 .arrow-stroke-control :deep(.el-input-number) { width:72px; flex-shrink:0; }

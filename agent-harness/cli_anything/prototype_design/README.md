@@ -117,7 +117,7 @@ app.zip
 
 `--action goto:PAGE_ID` / `toggle:WIDGET_ID` / `back` / `url:https://…` 写入控件；导出 HTML 注入 `data-action` 与事件委托，画布内 `href="#page-xxx"` 也会切页。目标不存在会在写入时直接报错。
 
-完整命令与 33 种控件属性见 `cli_anything/prototype_design/skills/SKILL.md`。
+完整命令与 34 种控件属性见 `cli_anything/prototype_design/skills/SKILL.md`。
 
 ### 行为说明
 

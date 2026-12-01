@@ -54,7 +54,7 @@
         <div class="editor-title">编辑 {{ editingWidget.name }} <button type="button" @click="cancelEditing" title="取消">×</button></div>
         <label v-for="field in editFields" :key="field.key">
           <span>{{ field.label }}</span>
-          <textarea v-if="field.multiline" v-model="editDraft[field.key]" :aria-label="field.label" rows="3" />
+          <textarea v-if="field.multiline" v-model="editDraft[field.key]" :aria-label="field.label" :rows="field.key === 'html' ? 6 : 3" />
           <input v-else-if="field.type === 'checkbox'" v-model="editDraft[field.key]" type="checkbox" :aria-label="field.label" />
           <input v-else v-model="editDraft[field.key]" :type="field.type" :aria-label="field.label" />
         </label>

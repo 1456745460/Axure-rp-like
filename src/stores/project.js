@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { uid } from '../utils/id.js'
 import { widgetBounds, tableColumnWidths } from '../utils/editor.js'
+import { HTML_WIDGET_DEFAULT } from '../utils/htmlContent.js'
 
 const clone = (value) => JSON.parse(JSON.stringify(value))
 
@@ -91,6 +92,13 @@ export const COMPONENT_LIBRARY = [
       { type: 'loading', label: 'Loading 加载', icon: 'Loading', defaultProps: { text: '加载中…' }, defaultSize: { width: 240, height: 160 }, defaultStyle: {} },
       { type: 'message', label: 'Message 消息', icon: 'ChatDotRound', defaultProps: { text: '这是一条消息提示', variant: 'success' }, defaultSize: { width: 320, height: 48 }, defaultStyle: {} },
       { type: 'messagebox', label: 'MessageBox 消息框', icon: 'ChatSquare', defaultProps: { title: '提示', content: '确定执行此操作吗？', cancelText: '取消', confirmText: '确定' }, defaultSize: { width: 420, height: 180 }, defaultStyle: {} }
+    ]
+  },
+  {
+    // 兜底分组：其它控件摆不出来的结构，直接手写 HTML 渲染。
+    group: '自定义',
+    items: [
+      { type: 'html', label: 'HTML 容器', icon: 'Tickets', defaultProps: { html: HTML_WIDGET_DEFAULT }, defaultSize: { width: 320, height: 160 }, defaultStyle: {} }
     ]
   }
 ]

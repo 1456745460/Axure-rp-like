@@ -25,6 +25,7 @@ export function snapPosition(widget, x, y, page, threshold = 5) {
 
 const labels = { text: '文本', title: '标题', content: '内容', placeholder: '占位符', src: '图片地址',
   href: '链接地址', value: '值', checked: '选中', options: '选项（每行一个）', tabs: '标签（每行一个）',
+  html: 'HTML 代码',
   columns: '表头（逗号分隔）', rows: '表格数据（每行一条，列用制表符分隔）', items: '项目（每行一个）',
   percentage: '进度 %', active: '当前步骤 / 标签（从 0 开始）', min: '最小值', max: '最大值',
   total: '总条数', pageSize: '每页条数', currentPage: '当前页', name: '单选组名称', variant: '提示类型（success/info/warning/error）', description: '说明', confirmText: '确认按钮文字', cancelText: '取消按钮文字' }
@@ -34,7 +35,7 @@ export function editableFields(widget) {
   return Object.keys(props).map(key => ({
     key, label: labels[key] || key,
     type: typeof props[key] === 'boolean' ? 'checkbox' : typeof props[key] === 'number' ? 'number' : 'text',
-    multiline: Array.isArray(props[key]) || ['text', 'content', 'placeholder'].includes(key),
+    multiline: Array.isArray(props[key]) || ['text', 'content', 'placeholder', 'html'].includes(key),
     value: Array.isArray(props[key])
       ? key === 'rows' ? props[key].map(row => row.join('\t')).join('\n') : props[key].join(key === 'columns' ? ',' : '\n')
       : props[key]

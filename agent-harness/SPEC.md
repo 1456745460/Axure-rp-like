@@ -61,5 +61,6 @@ CLI 不重写渲染，只调用 `buildExportHtml`；渲染常量集中在 `src/u
 - 表格 `autoHeight`（默认开）按 `headerHeight + rows × rowHeight + 2` 撑高容器，避免末行被静默裁切。
 - 表格单元格可以是字符串或 `{text,color,background,bold,align,link}` 对象，`columnAligns` 按列覆盖 `cellAlign`；GUI 编辑对象单元格只改 `text`。
 - `columnWidths` 默认按权重归一化（与编辑器拖拽共用）；`columnWidthMode: 'px'` 时保留像素值，余量补最后一列。
+- `html` 控件把 `props.html` 当静态片段渲染：`<script>`/`<noscript>`/`<iframe>`/`<object>`/`<embed>`/`<base>`/`<link>`/`<meta>`、`on*` 事件属性与 `javascript:`/`vbscript:`/`data:text/html` URL 在渲染前剥离，其余 HTML/CSS（含 `<style>`）原样注入；原文仍留在 `props.html` 供用户继续编辑。画布用 Shadow DOM 隔离样式，导出内联注入（作用整页）。`validate` 把它当容器（`CONTAINER_TYPES`），不估算内部内容高度。
 - 交互以 `data-widget-id` / `data-action` / `data-action-target` 注入控件根元素，导出脚本用事件委托处理，并监听 `hashchange`，因此画布内 `href="#page-xxx"` 也会切页。
 - 导出页在窄视口按 `--stage-zoom` 整体缩放（`--no-fit`/`--presentation` 关闭），`--no-outline` 去掉 260px 目录树，`--presentation` 同时去掉页标题。

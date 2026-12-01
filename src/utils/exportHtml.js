@@ -3,6 +3,7 @@ import { arrowGeometry } from './arrow.js'
 import { renderIconSvg, resolveIconName } from './icons.js'
 import { PROJECT_SCRIPT_ID, stringifyProjectDocument } from './projectFile.js'
 import { styleToCssText } from './style.js'
+import { sanitizeHtmlContent } from './htmlContent.js'
 
 // 各类型的渲染盒模型（agent 在 CLI 里看不到 CSS，只能靠这张表算文字高度）。
 // 所有值都来自本文件与 WidgetView.vue 的真实渲染，改渲染时必须同步这里。
@@ -21,7 +22,8 @@ export const WIDGET_BOX_MODELS = {
   select: { padding: '0 12px' },
   tag: { padding: '0 10px' },
   progress: { padding: '0' },
-  container: { padding: '0' }
+  container: { padding: '0' },
+  html: { padding: '0', note: '用户手写的静态 HTML/CSS 原样渲染；script 与 on* 事件被剥离，内容溢出按 style.overflow 处理' }
 }
 
 export const ACTION_TYPES = ['goto', 'toggle', 'back', 'url']
@@ -204,6 +206,9 @@ export function buildExportHtml(project, options = {}) {
         return `<div class="w-steps" style="${style};display:flex;gap:12px;">${(props.items || []).map((item, i) => `<div style="flex:1;color:${i <= Number(props.active) ? '#409eff' : '#909399'}"><div style="border-bottom:2px solid currentColor;padding-bottom:8px;margin-bottom:8px;">${i + 1}</div>${escapeHtml(item)}</div>`).join('')}</div>`
       case 'container':
         return `<div class="w-container" style="${style};background:${w.style?.background || '#fafafa'};border:1px dashed #d1d5db;border-radius:4px;"></div>`
+      case 'html':
+        // 用户手写的 HTML 片段：与画布共用同一份净化规则，内联注入，所见即所得。
+        return `<div class="w-html" style="${style};display:block;white-space:normal;">${sanitizeHtmlContent(props.html ?? '')}</div>`
       default:
         return `<div style="${style}">${text || type}</div>`
     }

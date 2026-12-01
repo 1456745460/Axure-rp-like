@@ -1,12 +1,32 @@
 <template><component :is="renderWidget(widget)" /></template>
 
 <script setup>
-import { h } from 'vue'
+import { defineComponent, h, onMounted, ref, watch } from 'vue'
 import { ElInputNumber, ElSlider, ElRate, ElDatePicker, ElTimePicker, ElPagination, ElBreadcrumb, ElBreadcrumbItem, ElSteps, ElStep } from 'element-plus'
 import { renderArrowSvg, renderFeedbackHtml } from '@/utils/exportHtml'
 import { renderIconSvg } from '@/utils/icons'
 import { styleToObject } from '@/utils/style'
+import { sanitizeHtmlContent } from '@/utils/htmlContent'
+
 defineProps({ widget: { type: Object, required: true } })
+
+// Shadow DOM 隔离：用户写的 <style> 只作用于容器内部，不会改到编辑器面板或别的控件。
+// 内容由净化后的 innerHTML 注入，跟随 props.html 重绘。
+const HtmlContent = defineComponent({
+  name: 'HtmlContent',
+  props: { html: { type: String, default: '' }, style: { type: Object, default: () => ({}) } },
+  setup(props) {
+    const host = ref(null)
+    function paint() {
+      if (!host.value) return
+      const root = host.value.shadowRoot || host.value.attachShadow({ mode: 'open' })
+      root.innerHTML = `<style>:host{display:block;width:100%;height:100%;}</style>${sanitizeHtmlContent(props.html)}`
+    }
+    onMounted(paint)
+    watch(() => props.html, paint)
+    return () => h('div', { ref: host, style: props.style })
+  }
+})
 
 function innerStyle(w, user) {
   return {
@@ -462,6 +482,18 @@ function renderWidget(w) {
               padding: 0
             }
           })
+      }
+    case 'html':
+      return {
+        render: () => h(HtmlContent, {
+          html: w.props?.html ?? '',
+          style: {
+            ...style,
+            display: 'block',
+            whiteSpace: 'normal',
+            padding: user.padding ?? 0
+          }
+        })
       }
     default:
       return { render: () => h('div', { style }, text || w.type) }

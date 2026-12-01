@@ -146,7 +146,7 @@ $CLI --json --project app.json export png app.zip --overwrite
 
 | 命令 | 说明 |
 |---|---|
-| `widget types [--with-defaults]` | 33 种控件；每个带 `box` 盒模型；`--with-defaults` 再加 `defaultProps/defaultSize/defaultStyle` |
+| `widget types [--with-defaults]` | 34 种控件；每个带 `box` 盒模型；`--with-defaults` 再加 `defaultProps/defaultSize/defaultStyle` |
 | `widget icons [--search T]` | 293 个 Element Plus 图标名，`--search` 不区分大小写 |
 | `widget styles` | style 契约：`blocked` / `unitless` / 数字补 px 规则 |
 | `widget add TYPE [--x X] [--y Y] [--width W] [--height H] [--id ID] [--centered] [--set k=v] [--style k=v] [--action SPEC]` | 放置控件；默认尺寸来自组件库，位置自动夹进画布 |
@@ -304,6 +304,7 @@ $CLI --json --project app.json validate --overlap --no-container-aware # 容器�
 | `breadcrumb` | `items`（数组） |
 | `steps` | `items`（数组）、`active` |
 | `container` | — |
+| `html` | `html`（手写静态 HTML/CSS 片段，见下） |
 | `dialog` / `messagebox` | `title`、`content`、`cancelText`、`confirmText` |
 | `loading` | `text` |
 
@@ -312,6 +313,23 @@ $CLI --json --project app.json validate --overlap --no-container-aware # 容器�
 - `props`/`style` 是**浅合并**：数组（`rows`、`options`、`columns`、`items`）整体替换，不是逐项合并。
 - `columnWidths` 默认按**权重**归一化；`columnWidthMode: "px"` 时保留像素，余量补最后一列。
 - 组件的标题/文案只在**缺省**时用占位值：`--set title=''` 或 `content=''` 明确表示不渲染，`alert`/`tag` 同规则。
+
+### HTML 容器（兜底控件）
+
+现有控件摆不出来的结构，用 `html` 控件手写 HTML：画布、预览、导出 HTML 三处渲染同一份内容（导出走 `buildExportHtml`，不是另写一套）。
+
+```bash
+$CLI --json --project app.json widget add html --id timeline --x 256 --y 184 \
+  --width 480 --height 220 \
+  --set 'html=<div class="tl"><div class="tl-item"><b>10:00</b> 构建开始</div><div class="tl-item"><b>10:04</b> 部署完成</div></div><style>.tl{display:grid;gap:8px;padding:12px}.tl-item{padding:8px 10px;border-left:3px solid #409eff;background:#f5f9ff}</style>'
+```
+
+- 值里的 HTML 直接写成 `--set html='…'`；只有能解析成 JSON 的值才会按 JSON 处理，HTML 片段按字符串存。
+- **生效**：普通结构标签、内联 `style`、`<style>`、`<img>`（含 data URL）、`<svg>`、`<table>`。
+- **被剥离**：`<script>`、`<noscript>`、`<iframe>`/`<object>`/`<embed>`/`<base>`/`<link>`/`<meta>`、所有 `on*` 事件属性、`javascript:` / `vbscript:` / `data:text/html` 开头的 `href`/`src`。原文仍保存在 `props.html` 里，只是渲染与导出时被净化。
+- **样式作用域**：编辑器画布用 Shadow DOM 隔离，写错选择器不会污染界面；导出 HTML 按原样内联注入，`<style>` 作用于整页。自定义类名请加前缀（如 `.tl-`），不要写 `body{}`、`.el-button{}`、`.w-card{}`。
+- **尺寸与溢出**：和其它控件一样由 `x/y/width/height` 决定，默认 `overflow:hidden` 裁剪；需要内部滚动写 `--style overflow=auto`。
+- 不支持 Vue 模板/插值，也不执行脚本；需要点击交互仍用 `--action goto/toggle/back/url` 绑在容器上。
 
 ## 交互动作
 
@@ -408,6 +426,8 @@ app.zip
 
 **深色侧栏**：`card` 铺满左侧（`x=0,y=0,width=224,height=<页面高>`），`style: background=#111827 border=0 borderRadius=0 padding=0`，导航文字用白色 `text`。
 
+**摆不出来的结构**：`html` 容器兜底——时间轴、甘特条、带角标的徽标、复杂图文都写在 `--set html='…'` 里，配 `<style>` 自定义类名；比拿几十个 `text`/`card` 拼更快，也不受组件默认外观限制。
+
 **让 1440 画布 1:1 交付**：`export html app.html --presentation`，或 `export png`（PNG 本身 1:1）。
 
 ## 常见坑
@@ -425,6 +445,8 @@ app.zip
 - 表格高度不够会静默裁行；保持 `autoHeight` 或自己算 `34 + rows×rowHeight + 2`。
 - 文本盒子太矮会压到下方控件；按 `fontSize×1.5+8` 留高，`validate` 会报 `text_overflow`。
 - 需要图标名时用 `widget icons --search`，不要 grep 源码。
+- `html` 容器里的 `<script>` / `onclick` 不会执行（渲染前已剥离），要交互就用 `--action`。
+- `html` 容器默认裁剪溢出内容；内容比控件高时调 `--height` 或 `--style overflow=auto`，`validate` 不会替你估算自绘内容的高度。
 
 ## 交付前自检
 
