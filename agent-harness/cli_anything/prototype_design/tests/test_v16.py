@@ -235,3 +235,20 @@ def test_render_overflow_keeps_the_widest_cell():
     rows = parse_render_overflow(dom)
     assert rows and rows[0]["cells"][0]["col"] == 2
     assert rows[0]["cells"][0]["dx"] == 167
+
+
+def test_hidden_widgets_do_not_trigger_overlap_or_empty_text():
+    project = create_project("hidden-validate")
+    page = project["pages"][0]
+    _add(project, "table", x=40, y=40, width=400, height=200,
+         props={"columns": ["A", "B"], "rows": [["a", "b"]]})
+    # 遮罩盖住表格，但它是隐藏的：不该报 overlapping。
+    _add(project, "card", x=0, y=0, width=1440, height=900, hidden=True,
+         props={"title": "", "content": ""})
+    # 纯图标按钮没有文案，但有 icon：不该报 empty_text。
+    _add(project, "button", x=40, y=260, width=36, height=36,
+         props={"text": "", "icon": "Bell"})
+    report = validate_design(project, overlap=True)
+    codes = [issue["code"] for issue in report["issues"]]
+    assert "overlapping" not in codes
+    assert "empty_text" not in codes

@@ -182,3 +182,14 @@ test('project customCss survives serialization and is exported', () => {
   assert.ok(html.includes('<style id="project-custom-css">'))
   assert.ok(html.includes('.w-text{color:#123456}'))
 })
+
+test('a hidden widget stays hidden even when its template sets display', () => {
+  const html = buildExportHtml(projectWith([
+    { id: 'b', type: 'button', x: 0, y: 0, width: 100, height: 36, zIndex: 1, props: { text: '删除' }, style: { display: 'none' } },
+    { id: 'i', type: 'icon', x: 0, y: 50, width: 16, height: 16, zIndex: 2, props: { icon: 'Bell' }, style: { display: 'none' } }
+  ]))
+  const button = html.match(/<button[^>]*data-widget-id="b"[^>]*>/)?.[0] || ''
+  const icon = html.match(/<div[^>]*data-widget-id="i"[^>]*>/)?.[0] || ''
+  assert.ok(button.includes('display:none !important'), button)
+  assert.ok(icon.includes('display:none !important'), icon)
+})

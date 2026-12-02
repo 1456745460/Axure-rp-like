@@ -2,7 +2,7 @@
 
 命令地图（`--json` 结果都带 `ok` 与 `projectPath`）：
 
-* 项目/页面：`project new|open|save|info|theme|styles|outline|diff|sync-chrome`、
+* 项目/页面：`project new|open|save|info|theme|styles|css|outline|diff|sync-chrome`、
   `page list|add|get|rename|switch|duplicate|delete|resize|clear|replace`、`tree list|add-folder|rename|move|delete`。
 * 控件：`widget list|add|find|upsert|set|clear|order|move|resize|remove|batch`；
   `list --brief` 只回几何与动作，`batch --quiet --prune PREFIX[,PREFIX]` 精简结果并清掉本批没写到的旧控件，
@@ -10,9 +10,10 @@
 * 布局：`layout align|distribute|grid|duplicate|stack`。
 * 校验：`validate [--overlap] [--allow-layer] [--ignore-widget ID] [--render] [--fail-on error|warning]`；
   `--render` 用无头浏览器探针实测溢出，`--fail-on` 命中时先输出报告再退出码 1。
-* 脚手架：`scaffold admin|stats|table|form|state|field`（admin 支持 nav-goto/nav-icon/breadcrumb/user/version）。
+* 脚手架：`scaffold admin|stats|table|form|state|field|modal`（admin 支持 nav-goto/nav-icon/breadcrumb/user/version；
+  modal 生成默认隐藏的确认弹层并返回多目标 toggle）。
 * 导出：`export html PATH [--landing PAGE_ID]`、`export png PATH.zip [--only PAGE_ID … | --pages a,b]`、
-  `render --page PAGE -o out.png [--scale 2]` 单页快照（不打 zip、只起一个浏览器进程），
+  `render --page A --page B / --pages a,b -o DIR [--scale 2]` 一次截多页（不打 zip，每页一个进程），
   `serve [--detach --pid-file --log]` 后台预览，`undo` / `redo` / `status` / `repl`。
 * 会话：`project new` / `project open` 会记住当前项目，后续命令不带 `--project` 也接着用同一个文件。
 """
@@ -61,7 +62,6 @@ from cli_anything.prototype_design.core.project import (
     resize_page,
     save_project,
     page_detail,
-    set_custom_css,
     set_custom_css,
     set_default_style,
     set_theme,
@@ -1601,8 +1601,8 @@ def scaffold_state_cmd(ctx, kind, title, description, action_text, x, y, width, 
 def scaffold_modal_cmd(ctx, title, text_, confirm_text, cancel_text, width, height, page_id) -> None:
     """确认弹层：遮罩 + 面板 + 标题/正文 + 取消/确定，默认全部隐藏。
 
-    返回 triggerAction（toggle:id1,id2,…），把它用到触发按钮：
-    ``--action "$(…)"``；关闭按钮已自动绑定同一个多目标 toggle。
+    返回 triggerAction（toggle:id1,id2,…），把它写给触发按钮的 --action；
+    关闭按钮已自动绑定同一个多目标 toggle。
     """
     result = get_session().mutate(
         lambda project_doc: add_modal(

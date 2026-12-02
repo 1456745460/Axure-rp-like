@@ -359,7 +359,10 @@ def validate_design(
                     f"控件超出画布：x={x} y={y} w={w} h={h}，画布 {width}×{height}",
                 )
             if widget.get("type") in EMPTY_TEXT_TYPES and not str((widget.get("props") or {}).get("text", "")).strip():
-                report(page, widget, "empty_text", "文本类控件的 text 为空，导出后不可见")
+                props = widget.get("props") or {}
+                # 纯图标按钮（text 为空 + icon）与默认隐藏的弹层不该报“导出后不可见”。
+                if not props.get("icon") and not _is_hidden(widget):
+                    report(page, widget, "empty_text", "文本类控件的 text 为空，导出后不可见")
             if widget.get("type") == "text":
                 props = widget.get("props") or {}
                 text = str(props.get("text") or "")
@@ -423,7 +426,8 @@ def validate_design(
                     )
 
         if overlap:
-            for first, second in _candidate_pairs(widgets):
+            # 隐藏控件（弹层遮罩/面板）不参与重叠：它们平时 display:none，不会互相遮挡。
+            for first, second in _candidate_pairs([item for item in widgets if not _is_hidden(item)]):
                 if not (_is_content(first) and _is_content(second)):
                     continue
                 if first.get("id") in ignored_ids or second.get("id") in ignored_ids:
@@ -780,6 +784,12 @@ def _cell_text(cell: Any) -> str:
     if isinstance(cell, dict):
         return str(cell.get("text") or "")
     return "" if cell is None else str(cell)
+
+
+def _is_hidden(widget: dict[str, Any]) -> bool:
+    """``display:none`` is how a modal/overlay waits off-canvas; it must not count as visible."""
+    style = widget.get("style") or {}
+    return str(style.get("display") or "").strip().lower() == "none"
 
 
 def _intersects(first: dict[str, Any], second: dict[str, Any]) -> bool:

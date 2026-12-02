@@ -326,8 +326,14 @@ export function buildExportHtml(project, options = {}) {
       `overflow-wrap:anywhere`,
       `overflow:hidden`
     ].filter(Boolean)
-    const style = [...boxStyle, styleToCssText(w.style)].filter(Boolean).join(';')
+    // 隐藏（弹层遮罩/面板）必须在硬编码的 display:inline-flex / flex 之后也生效：
+    // 各控件模板会追加自己的 display，所以这里统一补一条 !important 的覆盖。
+    const hidden = String(w.style?.display ?? '').trim().toLowerCase() === 'none'
+    const style = [...boxStyle, styleToCssText(w.style), hidden ? 'display:none !important' : '']
+      .filter(Boolean)
+      .join(';')
     const box = boxStyle.join(';')
+    const fieldBox = hidden ? `${box};display:none !important` : box
 
     const text = escapeHtml(w.props?.text ?? w.props?.label ?? w.props?.placeholder ?? '')
     const type = w.type
@@ -350,12 +356,12 @@ export function buildExportHtml(project, options = {}) {
         // 表单态：error/success 只改边框色，disabled/readonly 另有灰底；提示文案绝对定位在框下方。
         const state = resolveFieldState(props)
         const control = `<input class="w-input w-field-control" style="${fieldControlCss(w, state, fieldIconPadding(props))}" placeholder="${escapeAttr(props.placeholder || '请输入')}" value="${escapeAttr(props.value || '')}"${fieldDisabledAttr(props, state)}${fieldReadonlyAttr(props, state)} />`
-        return renderFieldWidget(w, box, control, `${fieldIconHtml(props.icon, 'left')}${fieldIconHtml(props.suffixIcon, 'right')}`)
+        return renderFieldWidget(w, fieldBox, control, `${fieldIconHtml(props.icon, 'left')}${fieldIconHtml(props.suffixIcon, 'right')}`)
       }
       case 'textarea': {
         const state = resolveFieldState(props)
         const control = `<textarea class="w-textarea w-field-control" style="${fieldControlCss(w, state)}" placeholder="${escapeAttr(props.placeholder || '请输入多行文本')}"${fieldDisabledAttr(props, state)}${fieldReadonlyAttr(props, state)}>${escapeHtml(props.value || '')}</textarea>`
-        return renderFieldWidget(w, box, control)
+        return renderFieldWidget(w, fieldBox, control)
       }
       case 'text': {
         // verticalAlign 让指标卡的数值/注释在同一盒子里对齐，不再靠调 y 猜行高。
@@ -384,7 +390,7 @@ export function buildExportHtml(project, options = {}) {
           .map((option, index) => `<option${index === selectedIndex ? ' selected' : ''}>${escapeHtml(option)}</option>`)
           .join('')
         const control = `<select class="w-select w-field-control" style="${fieldControlCss(w, state, fieldIconPadding({ icon: props.icon }))}"${fieldDisabledAttr(props, state)}>${placeholderHtml}${optionsHtml}</select>`
-        return renderFieldWidget(w, box, control, fieldIconHtml(props.icon, 'left'))
+        return renderFieldWidget(w, fieldBox, control, fieldIconHtml(props.icon, 'left'))
       }
       case 'checkbox':
         return `<label class="w-check" style="${style};display:flex;align-items:center;gap:6px;"><input type="checkbox" ${w.props?.checked ? 'checked' : ''} /> ${text || '复选框'}</label>`
