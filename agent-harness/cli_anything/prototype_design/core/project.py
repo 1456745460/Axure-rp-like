@@ -17,7 +17,7 @@ from typing import Any, Sequence
 DOCUMENT_KEYS = ("name", "tree", "pages", "currentPageId")
 # 可选顶层字段：缺失时不自动补，存在时原样保留（不认识的子键也不丢）。
 # defaultStyles：按控件类型预置 style，add/upsert 时作为基线合并（免得每页重复同一条样式）。
-OPTIONAL_DOCUMENT_KEYS = ("theme", "defaultStyles")
+OPTIONAL_DOCUMENT_KEYS = ("theme", "defaultStyles", "customCss")
 # 侧栏（nav_）/ 顶栏（topbar_）的 chrome 控件前缀，scaffold admin 与 sync-chrome 共享。
 CHROME_PREFIXES = ("nav_", "topbar_")
 DEFAULT_PAGE_SIZE = {"width": 1440, "height": 900}
@@ -178,6 +178,13 @@ def validate_project(data: Any, source: str = "<memory>") -> dict[str, Any]:
                 if style is not None and not isinstance(style, dict):
                     raise DocumentError(f"defaultStyles.{widget_type} 必须是对象：{source}")
             document["defaultStyles"] = styles
+    if "customCss" in data:
+        css = data["customCss"]
+        if css is not None:
+            if not isinstance(css, str):
+                raise DocumentError(f"customCss 必须是字符串：{source}")
+            if css.strip():
+                document["customCss"] = css
     return document
 
 
@@ -197,6 +204,21 @@ def set_theme(project: dict[str, Any], values: dict[str, Any]) -> dict[str, Any]
         return {"theme": {}, "changed": changed}
     project["theme"] = theme
     return {"theme": dict(theme), "changed": changed}
+
+
+def set_custom_css(project: dict[str, Any], css: str | None) -> str:
+    """Store project-level CSS (``customCss``), or drop it when empty.
+
+    Sang the same tune as ``theme``/``defaultStyles``: the GUI preserves it but
+    does not inject it into the design canvas, so the editor UI cannot be broken
+    by project CSS. Export HTML, the preview iframe and PNG runs use it.
+    """
+    text = (css or "").strip()
+    if text:
+        project["customCss"] = text
+    else:
+        project.pop("customCss", None)
+    return text
 
 
 def project_info(project: dict[str, Any]) -> dict[str, Any]:
@@ -410,9 +432,7 @@ def duplicate_page(
         widgets.append(widget)
     clone["widgets"] = widgets
     for widget in widgets:
-        action = widget.get("action")
-        if isinstance(action, dict) and action.get("type") == "toggle" and action.get("targetId") in id_map:
-            action["targetId"] = id_map[action["targetId"]]
+        _remap_toggle_targets(widget.get("action"), id_map)
     project["pages"].append(clone)
     node = _page_node(clone)
     source_node = find_page_node(project["tree"], page_id)
@@ -623,12 +643,9 @@ def sync_chrome(
             copies.append(clone)
         for clone in copies:
             action = clone.get("action")
-            if not isinstance(action, dict):
-                continue
             # 导航 goto 必须保持原样：侧栏的「首页」指向母版页，复制到其它页后仍应指向母版；
             # 改成目标页自身会让每页的首页链接都失效。只有副本内部的 toggle 需要重映射。
-            if action.get("type") == "toggle" and action.get("targetId") in id_map:
-                action["targetId"] = id_map[str(action["targetId"])]
+            _remap_toggle_targets(action, id_map)
         kept: list[dict[str, Any]] = []
         slot: int | None = None
         removed = 0
@@ -729,6 +746,21 @@ def _chrome_id(widget_id: str, prefixes: Sequence[str] | None = None, ids: Seque
             fresh = new_id(prefix.rstrip("-_) \t") or "w")
             return fresh if fresh.startswith(prefix) else f"{prefix}{fresh}"
     return new_id("nav")
+
+
+def _remap_toggle_targets(action: Any, id_map: dict[str, str]) -> None:
+    """Re-point toggle targets after a duplicate/sync; keeps every target, not just the first."""
+    if not isinstance(action, dict) or action.get("type") != "toggle":
+        return
+    from cli_anything.prototype_design.core.actions import action_targets
+
+    targets = [id_map.get(target, target) for target in action_targets(action)]
+    if targets:
+        action["targetId"] = targets[0]
+        if len(targets) > 1:
+            action["targetIds"] = targets
+        else:
+            action.pop("targetIds", None)
 
 
 def _clear_dangling_actions(project: dict[str, Any]) -> list[dict[str, Any]]:

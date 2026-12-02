@@ -126,20 +126,23 @@ def _apply_one(project, op, kind, defaults_for, page_id, warnings) -> dict[str, 
         defaults = defaults_for(str(widget_type))
         action = parse_action(op.get("action")) if op.get("action") not in (None, "") else None
         auto_height = bool(op.get("autoHeight", op.get("auto_height")))
+        anchored = _apply_anchor(project, op, page_id) if kind in {"add", "upsert"} else op
         if kind == "add":
             return add_widget(
                 project,
                 defaults,
-                op.get("x"),
-                op.get("y"),
+                anchored.get("x"),
+                anchored.get("y"),
                 centered=bool(op.get("centered")),
                 props=op.get("props"),
                 style=op.get("style"),
                 action=action,
                 page_id=page_id,
-                width=op.get("width"),
-                height=op.get("height"),
+                width=anchored.get("width"),
+                height=anchored.get("height"),
                 widget_id=op.get("id"),
+                name=op.get("name"),
+                hidden=op.get("hidden") if "hidden" in op else None,
                 warnings=warnings,
                 auto_height=auto_height,
             )
@@ -150,15 +153,17 @@ def _apply_one(project, op, kind, defaults_for, page_id, warnings) -> dict[str, 
             project,
             defaults,
             str(widget_id),
-            op.get("x"),
-            op.get("y"),
+            anchored.get("x"),
+            anchored.get("y"),
             props=op.get("props"),
             style=op.get("style"),
             action=action,
             replace=bool(op.get("replace")),
-            width=op.get("width"),
-            height=op.get("height"),
+            width=anchored.get("width"),
+            height=anchored.get("height"),
             page_id=page_id,
+            name=op.get("name"),
+            hidden=op.get("hidden") if "hidden" in op else None,
             warnings=warnings,
             auto_height=auto_height,
         )
@@ -174,6 +179,7 @@ def _apply_one(project, op, kind, defaults_for, page_id, warnings) -> dict[str, 
             props=op.get("props"),
             style=op.get("style"),
             page_id=page_id,
+            hidden=op.get("hidden") if "hidden" in op else None,
             warnings=warnings,
             **kwargs,
         )
@@ -208,6 +214,50 @@ def _apply_one(project, op, kind, defaults_for, page_id, warnings) -> dict[str, 
         )
     _require(op, "id", kind)
     return remove_widget(project, str(op["id"]), page_id=page_id)
+
+
+def _resolve_anchor(page: dict[str, Any], reference: str) -> dict[str, Any]:
+    widgets = page.get("widgets") or []
+    matches = [widget for widget in widgets if str(widget.get("id")) == reference]
+    if not matches:
+        matches = [widget for widget in widgets if str(widget.get("name") or "").strip() == reference.strip()]
+    if not matches:
+        raise DocumentError(f"锚点控件不存在：{reference}。用 widget find 查看 id 或名称")
+    if len(matches) > 1:
+        ids = "、".join(str(widget.get("id")) for widget in matches)
+        raise DocumentError(f"锚点控件名称不唯一：{reference}（{ids}），请改用控件 id")
+    return matches[0]
+
+
+def _apply_anchor(project: dict[str, Any], op: dict[str, Any], page_id: str | None) -> dict[str, Any]:
+    """Resolve ``below`` / ``rightOf`` against an existing widget.
+
+    A build script fills a form top-down: ``{"below": "name_field", "gap": 78}``
+    is clearer (and less brittle) than repeating y = 274, 352, 430…
+    The anchor overrides the perpendicular coordinate and, when omitted, copies
+    the anchor's width (below) or height (rightOf).
+    """
+    below = op.get("below")
+    right = op.get("rightOf") or op.get("right_of")
+    if not below and not right:
+        return op
+    page = require_page(project, page_id)
+    target = _resolve_anchor(page, str(below or right))
+    gap = float(op.get("gap") or 0)
+    resolved = dict(op)
+    if below:
+        resolved["y"] = int(target["y"]) + int(target["height"]) + gap
+        if resolved.get("x") is None:
+            resolved["x"] = target["x"]
+        if resolved.get("width") is None:
+            resolved["width"] = target["width"]
+    else:
+        resolved["x"] = int(target["x"]) + int(target["width"]) + gap
+        if resolved.get("y") is None:
+            resolved["y"] = target["y"]
+        if resolved.get("height") is None:
+            resolved["height"] = target["height"]
+    return resolved
 
 
 def _prune(

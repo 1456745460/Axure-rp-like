@@ -19,6 +19,27 @@ from cli_anything.prototype_design.core.validate import estimated_text_height, t
 # 区分“没传 action”与“显式清除 action”。
 UNSET = object()
 
+
+def _widget_name(name: str | None, defaults: dict[str, Any], widget_type: str) -> str:
+    if name is None:
+        return str(defaults.get("label") or widget_type)
+    text = str(name).strip()
+    if not text:
+        raise DocumentError("控件名称不能为空")
+    return text
+
+
+def _apply_hidden(style: dict[str, Any], hidden: bool | None) -> None:
+    """--hidden 落地为 style.display='none'，toggle 翻转的就是这个内联值。"""
+    if hidden is None:
+        return
+    if hidden:
+        style["display"] = "none"
+    else:
+        style.pop("display", None)
+
+
+
 # 可以吃 theme.controlHeight / theme.buttonHeight 作为默认高度的控件。
 CONTROL_HEIGHT_TYPES = frozenset({"input", "select", "number", "date", "time", "button"})
 BUTTON_HEIGHT_TYPES = frozenset({"button"})
@@ -45,6 +66,8 @@ def add_widget(
     width: float | None = None,
     height: float | None = None,
     widget_id: str | None = None,
+    name: str | None = None,
+    hidden: bool | None = None,
     warnings: list[str] | None = None,
     auto_height: bool = False,
 ) -> dict[str, Any]:
@@ -66,6 +89,7 @@ def add_widget(
     merged_style = dict(defaults.get("defaultStyle") or {})
     merged_style.update(_project_default_style(project, widget_type))
     merged_style.update(prepare_style(style, warnings))
+    _apply_hidden(merged_style, hidden)
     merged_props = copy.deepcopy(defaults.get("defaultProps") or {})
     if props:
         merged_props.update(props)
@@ -77,7 +101,7 @@ def add_widget(
     widget = {
         "id": widget_id or new_id("w"),
         "type": widget_type,
-        "name": defaults.get("label") or widget_type,
+        "name": _widget_name(name, defaults, widget_type),
         "x": left,
         "y": top,
         "width": target_width,
@@ -102,6 +126,7 @@ def set_widget(
     style: dict[str, Any] | None = None,
     action: Any = UNSET,
     page_id: str | None = None,
+    hidden: bool | None = None,
     warnings: list[str] | None = None,
 ) -> dict[str, Any]:
     widget = _require_widget(project, widget_id, page_id)
@@ -115,6 +140,7 @@ def set_widget(
     prepared = prepare_style(style, warnings)
     if prepared:
         widget.setdefault("style", {}).update(prepared)
+    _apply_hidden(widget.setdefault("style", {}), hidden)
     if action is not UNSET:
         validated = validate_action(project, action)
         if validated:
@@ -219,6 +245,8 @@ def upsert_widget(
     width: float | None = None,
     height: float | None = None,
     page_id: str | None = None,
+    name: str | None = None,
+    hidden: bool | None = None,
     warnings: list[str] | None = None,
     auto_height: bool = False,
 ) -> dict[str, Any]:
@@ -246,9 +274,13 @@ def upsert_widget(
             width=width,
             height=height,
             widget_id=widget_id,
+            name=name,
+            hidden=hidden,
             warnings=warnings,
             auto_height=auto_height,
         )
+    if name is not None:
+        existing["name"] = _widget_name(name, defaults, str(existing.get("type") or defaults["type"]))
     if width is not None:
         existing["width"] = max(1, round(_dimension(width, "width")))
     if height is not None:
@@ -266,6 +298,7 @@ def upsert_widget(
             existing.setdefault("props", {}).update(props)
         if prepared:
             existing.setdefault("style", {}).update(prepared)
+    _apply_hidden(existing.setdefault("style", {}), hidden)
     if auto_height:
         existing["height"] = _auto_height(
             str(existing.get("type") or defaults["type"]),

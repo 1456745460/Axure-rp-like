@@ -20,6 +20,7 @@ from __future__ import annotations
 import unicodedata
 from typing import Any, Iterable, Sequence
 
+from cli_anything.prototype_design.core.actions import parse_action
 from cli_anything.prototype_design.core.project import DocumentError, add_page, find_page, require_page
 from cli_anything.prototype_design.core.validate import estimated_text_height
 from cli_anything.prototype_design.core.widgets import add_widget, set_widget
@@ -103,6 +104,7 @@ def _add(
     name: str | None = None,
     widget_id: str | None = None,
     action: dict[str, Any] | None = None,
+    hidden: bool | None = None,
 ) -> str:
     widget = add_widget(
         project,
@@ -116,6 +118,7 @@ def _add(
         width=max(1, round(width)),
         height=max(1, round(height)),
         widget_id=widget_id,
+        hidden=hidden,
     )
     if name:
         set_widget(project, widget["id"], name=name, page_id=page["id"])
@@ -1242,4 +1245,156 @@ def add_state_block(
         "kind": _clean(kind).lower(),
         "iconWidgetId": icon_id,
         "buttonWidgetId": button_id,
+    }
+
+
+def add_modal(
+    project: dict[str, Any],
+    *,
+    title: str = "确认操作",
+    text: str = "这个操作会立即生效，确定继续吗？",
+    confirm_text: str = "确定",
+    cancel_text: str = "取消",
+    width: float = 480,
+    height: float | None = None,
+    page_id: str | None = None,
+) -> dict[str, Any]:
+    """A ready-to-open modal: dim overlay + panel + title/body/buttons, all hidden.
+
+    Widgets are siblings on the canvas, so hiding the panel card does not hide the
+    text and buttons drawn on top of it. The returned ``triggerAction``
+    (``toggle:id1,id2,…``) shows/hides the whole set at once; every button inside
+    the modal uses the same action to close it.
+    """
+    page = _page(project, page_id)
+    page_width, page_height = int(page["width"]), int(page["height"])
+    title_text = _clean(title) or "确认操作"
+    body_text = _clean(text)
+    panel_width = max(280, round(width))
+    body_h = _fit_height(body_text, panel_width - 56, 13, minimum=22) if body_text else 0
+    panel_height = round(height) if height else max(196, 28 + 30 + 12 + body_h + 28 + 38 + 28)
+    panel_height = min(panel_height, page_height - 40)
+    panel_x = round((page_width - panel_width) / 2)
+    panel_y = round((page_height - panel_height) / 2)
+
+    overlay_id = _add(
+        project,
+        page,
+        "card",
+        0,
+        0,
+        page_width,
+        page_height,
+        props={"title": "", "content": ""},
+        style={
+            "background": "rgba(15,23,42,.45)",
+            "border": "0",
+            "borderRadius": 0,
+            "padding": 0,
+            "boxShadow": "none",
+        },
+        name=f"{title_text} 遮罩",
+        hidden=True,
+    )
+    panel_id = _add(
+        project,
+        page,
+        "card",
+        panel_x,
+        panel_y,
+        panel_width,
+        panel_height,
+        props={"title": "", "content": ""},
+        style={
+            "background": "#ffffff",
+            "border": "1px solid #e5e7eb",
+            "borderRadius": 16,
+            "padding": 0,
+            "boxShadow": "0 24px 64px rgba(15,23,42,.28)",
+        },
+        name=f"{title_text} 面板",
+        hidden=True,
+    )
+    ids = [overlay_id, panel_id]
+    ids.append(
+        _label(
+            project,
+            page,
+            title_text,
+            panel_x + 28,
+            panel_y + 26,
+            panel_width - 56,
+            _text_height(16),
+            size=16,
+            color=TEXT_COLOR,
+            bold=True,
+        )
+    )
+    if body_text:
+        ids.append(
+            _label(
+                project,
+                page,
+                body_text,
+                panel_x + 28,
+                panel_y + 64,
+                panel_width - 56,
+                max(22, body_h),
+                size=13,
+                color=MUTED_TEXT,
+            )
+        )
+    button_y = panel_y + panel_height - 28 - 38
+    confirm_width = max(76, _text_width(confirm_text, 13) + 32)
+    cancel_width = max(68, _text_width(cancel_text, 13) + 30)
+    confirm_id = _add(
+        project,
+        page,
+        "button",
+        panel_x + panel_width - 28 - confirm_width,
+        button_y,
+        confirm_width,
+        38,
+        props={"text": confirm_text},
+        style={
+            "background": "#2563eb",
+            "border": "1px solid #2563eb",
+            "color": "#ffffff",
+            "borderRadius": 8,
+        },
+        name=f"{title_text} 确定",
+        hidden=True,
+    )
+    ids.append(confirm_id)
+    cancel_id = _add(
+        project,
+        page,
+        "button",
+        panel_x + panel_width - 28 - confirm_width - 10 - cancel_width,
+        button_y,
+        cancel_width,
+        38,
+        props={"text": cancel_text},
+        style={
+            "background": "#ffffff",
+            "border": "1px solid #d1d5db",
+            "color": "#374151",
+            "borderRadius": 8,
+        },
+        name=f"{title_text} 取消",
+        hidden=True,
+    )
+    ids.append(cancel_id)
+
+    full_toggle = "toggle:" + ",".join(ids)
+    for widget_id in (confirm_id, cancel_id):
+        set_widget(project, widget_id, action=parse_action(full_toggle), page_id=page["id"])
+    return {
+        "page": page["id"],
+        "overlayId": overlay_id,
+        "panelId": panel_id,
+        "widgetIds": ids,
+        "triggerAction": full_toggle,
+        "closeAction": full_toggle,
+        "note": f"触发弹层：--action {full_toggle}",
     }

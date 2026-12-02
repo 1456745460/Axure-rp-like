@@ -24,6 +24,7 @@ import functools
 import http.server
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -56,9 +57,12 @@ from cli_anything.prototype_design.core.project import (
     project_info,
     rename_node,
     rename_page,
+    resolve_page_id,
     resize_page,
     save_project,
     page_detail,
+    set_custom_css,
+    set_custom_css,
     set_default_style,
     set_theme,
     switch_page,
@@ -96,6 +100,7 @@ from cli_anything.prototype_design.core.layout import (
 from cli_anything.prototype_design.core.scaffold import (
     add_field,
     add_form_block,
+    add_modal,
     add_state_block,
     add_stats,
     add_table_block,
@@ -638,6 +643,44 @@ def project_theme_cmd(ctx, sets: tuple[str, ...], show: bool) -> None:
     emit(ctx, ok(result), summary)
 
 
+@project.command("css")
+@click.option("--set", "css_text", default=None, metavar="CSS", help="直接写入项目级 CSS")
+@click.option("--file", "css_file", default=None, metavar="PATH", help="从文件读取 CSS（- 表示 stdin）")
+@click.option("--show", is_flag=True, default=False, help="只读返回当前 CSS")
+@click.option("--clear", is_flag=True, default=False, help="清空项目级 CSS")
+@guarded
+def project_css_cmd(ctx, css_text, css_file, show, clear) -> None:
+    """项目级自定义 CSS：导出 HTML / 预览 / PNG 生效，编辑器画布不注入。"""
+    project = get_session().require_project()
+    if show:
+        emit(ctx, ok({"customCss": project.get("customCss") or ""}), project.get("customCss") or "（未设置 customCss）")
+        return
+    if clear and (css_text is not None or css_file):
+        raise DocumentError("--clear 不能和 --set / --file 同时使用")
+    if css_text is not None and css_file:
+        raise DocumentError("--set 与 --file 只能选一个")
+    if clear:
+        content = ""
+    elif css_file:
+        if css_file == "-":
+            content = sys.stdin.read()
+        else:
+            try:
+                content = Path(css_file).expanduser().read_text(encoding="utf-8")
+            except OSError as exc:
+                raise DocumentError(f"读取 CSS 文件失败：{exc}") from exc
+    elif css_text is not None:
+        content = css_text
+    else:
+        raise DocumentError("需要 --set / --file / --clear / --show 之一")
+    stored = get_session().mutate(lambda project_doc: {"customCss": set_custom_css(project_doc, content)})
+    emit(
+        ctx,
+        ok({"customCss": stored.get("customCss") or "", "length": len(stored.get("customCss") or "")}),
+        f"已{'清空' if not stored.get('customCss') else '写入'}自定义 CSS（{len(stored.get('customCss') or '')} 字符）",
+    )
+
+
 @project.command("styles")
 @click.option("--for", "widget_type", default=None, metavar="TYPE", help="控件类型，例如 button / input / table")
 @click.option("--style", "styles", multiple=True, help="按类型的默认 CSS key=value，可重复")
@@ -950,11 +993,13 @@ def widget_list(ctx, page_id: str | None, brief: bool) -> None:
 )
 @click.option("--set", "sets", multiple=True, help="prop key=value")
 @click.option("--style", "styles", multiple=True, help="任意 CSS key=value")
-@click.option("--action", "action", default=None, help="goto:PAGE_ID / toggle:WIDGET_ID / back / url:https://…")
+@click.option("--action", "action", default=None, help="goto:PAGE_ID / toggle:A,B / back / url:https://…")
+@click.option("--name", default=None, help="控件名称（图层列表可读，缺省用组件名）")
+@click.option("--hidden/--shown", "hidden", default=None, help="初始隐藏（style.display=none）；toggle 可再显示")
 @click.option("--page", "page_id", default=None)
 @guarded
 def widget_add(
-    ctx, widget_type, x, y, width, height, widget_id, centered, auto_height, sets, styles, action, page_id
+    ctx, widget_type, x, y, width, height, widget_id, centered, auto_height, sets, styles, action, name, hidden, page_id
 ) -> None:
     defaults = widget_defaults(widget_type)
     if auto_height and defaults.get("type") not in AUTO_HEIGHT_TYPES:
@@ -979,6 +1024,8 @@ def widget_add(
             width=width,
             height=height,
             widget_id=widget_id,
+            name=name,
+            hidden=hidden,
             warnings=warnings,
             auto_height=auto_height,
         )
@@ -1011,7 +1058,9 @@ def widget_find(ctx, text, type_, page_id) -> None:
 @click.option("--height", default=None, type=float)
 @click.option("--set", "sets", multiple=True)
 @click.option("--style", "styles", multiple=True)
-@click.option("--action", "action", default=None)
+@click.option("--action", "action", default=None, help="goto:PAGE_ID / toggle:A,B / back / url:https://…")
+@click.option("--name", default=None, help="控件名称")
+@click.option("--hidden/--shown", "hidden", default=None, help="初始隐藏 / 移除隐藏")
 @click.option("--replace", is_flag=True, default=False, help="丢弃本次未提到的旧 props/style（先重置为组件默认）")
 @click.option(
     "--auto-height",
@@ -1023,7 +1072,8 @@ def widget_find(ctx, text, type_, page_id) -> None:
 @click.option("--page", "page_id", default=None)
 @guarded
 def widget_upsert(
-    ctx, widget_type, widget_id, x, y, width, height, sets, styles, action, replace, auto_height, page_id
+    ctx, widget_type, widget_id, x, y, width, height, sets, styles, action, name, hidden, replace, auto_height,
+    page_id
 ) -> None:
     defaults = widget_defaults(widget_type)
     if auto_height and defaults.get("type") not in AUTO_HEIGHT_TYPES:
@@ -1046,6 +1096,8 @@ def widget_upsert(
             width=width,
             height=height,
             page_id=page_id,
+            name=name,
+            hidden=hidden,
             warnings=warnings,
             auto_height=auto_height,
         )
@@ -1104,9 +1156,10 @@ def widget_order(ctx, widget_id, front, back, forward, backward, z, page_id) -> 
 @click.option("--set", "sets", multiple=True)
 @click.option("--style", "styles", multiple=True)
 @click.option("--action", "action", default=None, help="动作，none 表示清除")
+@click.option("--hidden/--shown", "hidden", default=None, help="隐藏 / 显示控件")
 @click.option("--page", "page_id", default=None)
 @guarded
-def widget_set(ctx, widget_id, name, sets, styles, action, page_id) -> None:
+def widget_set(ctx, widget_id, name, sets, styles, action, hidden, page_id) -> None:
     props = parse_pairs(sets, "--set")
     style = parse_pairs(styles, "--style")
     warnings: list[str] = []
@@ -1120,6 +1173,7 @@ def widget_set(ctx, widget_id, name, sets, styles, action, page_id) -> None:
             style=style or None,
             action=parsed_action,
             page_id=page_id,
+            hidden=hidden,
             warnings=warnings,
         )
     )
@@ -1306,17 +1360,26 @@ def validate_cmd(
     if render:
         result = validate_render(project_doc, browser=browser, timeout=timeout)
         names = {page.get("id"): page.get("name") for page in project_doc.get("pages") or []}
-        overflows = [
-            {
-                "page": names.get(item.get("pageId")),
-                "pageId": item.get("pageId"),
-                "widgetId": item.get("widgetId"),
-                "code": "render_overflow",
-                "severity": "error",
-                "message": f"实测内容溢出：高 {item.get('dy')}px、宽 {item.get('dx')}px（scrollHeight/scrollWidth 超出容器）",
-            }
-            for item in result.get("overflows") or []
-        ]
+        overflows = []
+        for item in result.get("overflows") or []:
+            detail = ""
+            cells = item.get("cells") or []
+            if cells and isinstance(cells[0], dict):
+                worst = cells[0]
+                row_index = int(worst.get("row") or 0)
+                where = "表头" if row_index < 0 else f"第 {row_index + 1} 行"
+                detail = f"；最宽单元格在{where}第 {int(worst.get('col') or 0) + 1} 列（+{worst.get('dx')}px）"
+            overflows.append(
+                {
+                    "page": names.get(item.get("pageId")),
+                    "pageId": item.get("pageId"),
+                    "widgetId": item.get("widgetId"),
+                    "code": "render_overflow",
+                    "severity": "error",
+                    "message": f"实测内容溢出：高 {item.get('dy')}px、宽 {item.get('dx')}px"
+                    f"（scrollHeight/scrollWidth 超出容器）{detail}",
+                }
+            )
         overflow_count = len(overflows)
         report["issues"] = list(report.get("issues") or []) + overflows
         recount_issues(report)
@@ -1526,6 +1589,41 @@ def scaffold_state_cmd(ctx, kind, title, description, action_text, x, y, width, 
     emit(ctx, ok(result), f"已添加 {kind} 状态块（{result.get('blockHeight')}px）")
 
 
+@scaffold.command("modal")
+@click.option("--title", default="确认操作")
+@click.option("--text", "text_", default="这个操作会立即生效，确定继续吗？")
+@click.option("--confirm-text", "confirm_text", default="确定")
+@click.option("--cancel-text", "cancel_text", default="取消")
+@click.option("--width", default=480, type=float)
+@click.option("--height", default=None, type=float, help="面板高度，缺省按文案自动计算")
+@click.option("--page", "page_id", default=None)
+@guarded
+def scaffold_modal_cmd(ctx, title, text_, confirm_text, cancel_text, width, height, page_id) -> None:
+    """确认弹层：遮罩 + 面板 + 标题/正文 + 取消/确定，默认全部隐藏。
+
+    返回 triggerAction（toggle:id1,id2,…），把它用到触发按钮：
+    ``--action "$(…)"``；关闭按钮已自动绑定同一个多目标 toggle。
+    """
+    result = get_session().mutate(
+        lambda project_doc: add_modal(
+            project_doc,
+            title=title,
+            text=text_,
+            confirm_text=confirm_text,
+            cancel_text=cancel_text,
+            width=width,
+            height=height,
+            page_id=page_id,
+        )
+    )
+    emit(
+        ctx,
+        ok(result),
+        f"已添加确认弹层（{len(result['widgetIds'])} 个控件，默认隐藏）\n"
+        f"触发按钮：--action {result['triggerAction']}",
+    )
+
+
 @scaffold.command("field", context_settings={"help_option_names": ["-h"]})
 @click.option("--label", default=None, metavar="TEXT", help="字段名（必填；label 后自动加 * 表示必填项）")
 @click.option("--kind", default="input", help="input/select/textarea/number …")
@@ -1680,28 +1778,77 @@ def export_png_cmd(
 
 
 @cli.command("render")
-@click.option("--page", "page", required=True, metavar="PAGE_ID|NAME", help="要截图的页面 id 或页面名称")
-@click.option("-o", "--output", "output_path", required=True, metavar="PATH.png", help="PNG 输出路径")
+@click.option("--page", "pages", multiple=True, metavar="PAGE_ID|NAME", help="要截图的页面，可重复")
+@click.option("--pages", "pages_csv", default=None, metavar="A,B", help="逗号分隔的多个页面（一次截图多页）")
+@click.option("-o", "--output", "output_path", required=True, metavar="PATH.png|DIR",
+              help="单页输出 PNG；多页时作为输出目录")
 @click.option("--overwrite", is_flag=True, default=False)
 @click.option("--browser", default=None, help="无头浏览器路径，默认自动探测")
 @click.option("--scale", default=1.0, type=float, help="像素密度，2 表示 @2x")
 @click.option("--timeout", default=60.0, type=float, help="截图超时（秒）")
 @guarded
-def render_cmd(ctx, page: str, output_path: str, overwrite: bool, browser: str | None, scale: float, timeout: float) -> None:
-    """单页快速截图：不打 zip、不写单页 HTML，只起一个浏览器进程。"""
-    result = export_png_page(
-        get_session().require_project(),
-        page,
-        output_path,
-        overwrite=overwrite,
-        browser=browser,
-        scale=scale,
-        timeout=timeout,
+def render_cmd(
+    ctx,
+    pages: tuple[str, ...],
+    pages_csv: str | None,
+    output_path: str,
+    overwrite: bool,
+    browser: str | None,
+    scale: float,
+    timeout: float,
+) -> None:
+    """单页快速截图；多页时一次产出整个目录（每页仍是一个浏览器进程）。"""
+    targets = [item.strip() for item in pages if item and item.strip()]
+    if pages_csv:
+        targets += [item.strip() for item in pages_csv.split(",") if item.strip()]
+    if not targets:
+        raise DocumentError("需要 --page（可重复）或 --pages a,b 指定页面")
+    project = get_session().require_project()
+    resolved: list[dict[str, Any]] = []
+    for reference in targets:
+        page = find_page(project, resolve_page_id(project, reference))
+        if not page:
+            raise DocumentError(f"页面不存在：{reference}")
+        resolved.append(page)
+    # -o 是已有目录 / 以分隔符结尾 / 多页 → 目录输出；否则保持单文件语义。
+    as_directory = (
+        len(resolved) > 1 or os.path.isdir(output_path) or output_path.endswith(os.sep)
     )
+    if not as_directory:
+        result = export_png_page(
+            project, resolved[0]["id"], output_path, overwrite=overwrite,
+            browser=browser, scale=scale, timeout=timeout,
+        )
+        emit(
+            ctx,
+            ok(result),
+            f"已截图 {result['pageName']}（{result['width']}×{result['height']} @{result['scale']}x）→ {result['output']}",
+        )
+        return
+
+    output_dir = os.path.abspath(output_path)
+    os.makedirs(output_dir, exist_ok=True)
+    results: list[dict[str, Any]] = []
+    used: dict[str, int] = {}
+    for page in resolved:
+        base = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", str(page.get("name") or "page")).strip() or "page"
+        used[base] = used.get(base, 0) + 1
+        filename = f"{base}.png" if used[base] == 1 else f"{base}-{used[base]}.png"
+        results.append(
+            export_png_page(
+                project,
+                page["id"],
+                os.path.join(output_dir, filename),
+                overwrite=overwrite,
+                browser=browser,
+                scale=scale,
+                timeout=timeout,
+            )
+        )
     emit(
         ctx,
-        ok(result),
-        f"已截图 {result['pageName']}（{result['width']}×{result['height']} @{result['scale']}x）→ {result['output']}",
+        ok({"outputs": results, "count": len(results), "directory": output_dir}),
+        f"已截图 {len(results)} 页 → {output_dir}",
     )
 
 

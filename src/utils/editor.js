@@ -94,18 +94,98 @@ export function widgetsInRect(widgets, rect) {
     w.y < rect.y + rect.height && w.y + w.height > rect.y).map(w => w.id)
 }
 
+// ---- 控件盒模型：几何是 border-box，边框与内边距会吃掉内容盒空间 ----
+// 表格最容易踩这个坑：列宽按 width 摊平后，1px 边框就让 colgroup 比内容盒宽 2px，
+// 导出探针会把它记成 render_overflow。这里统一把 style 里的 border/padding 换算出来。
+const noInset = () => ({ x: 0, y: 0, top: 0, right: 0, bottom: 0, left: 0 })
+
+function firstLength(value) {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : 0
+  if (value === undefined || value === null) return 0
+  const text = String(value).trim()
+  if (!text || /^(none|hidden|normal|initial|inherit|unset)$/i.test(text)) return 0
+  const match = text.match(/-?\d*\.?\d+/)
+  return match ? Number(match[0]) : 0
+}
+
+function expandSides(value) {
+  if (typeof value === 'number') return [value, value, value, value]
+  if (value === undefined || value === null) return null
+  const found = String(value).trim().match(/-?\d*\.?\d+/g)
+  if (!found || !found.length) return null
+  const parts = found.map(Number)
+  if (parts.length === 1) return [parts[0], parts[0], parts[0], parts[0]]
+  if (parts.length === 2) return [parts[0], parts[1], parts[0], parts[1]]
+  if (parts.length === 3) return [parts[0], parts[1], parts[2], parts[1]]
+  return [parts[0], parts[1], parts[2], parts[3]]
+}
+
+/** style 的 border + padding → 内容盒收缩量（border-box 语义）。 */
+export function styleInset(style = {}) {
+  if (!style || typeof style !== 'object') return noInset()
+  const sizing = String(style.boxSizing ?? style['box-sizing'] ?? '').trim().toLowerCase()
+  if (sizing === 'content-box') return noInset()
+  let [top, right, bottom, left] = [0, 0, 0, 0]
+  if (style.border !== undefined) {
+    const size = firstLength(style.border)
+    if (size) [top, right, bottom, left] = [size, size, size, size]
+  }
+  if (style.borderWidth !== undefined) {
+    const sides = expandSides(style.borderWidth)
+    if (sides) [top, right, bottom, left] = sides
+  }
+  let sides = [top, right, bottom, left]
+  for (const [key, index] of [['borderTop', 0], ['borderRight', 1], ['borderBottom', 2], ['borderLeft', 3]]) {
+    if (style[key] !== undefined) sides[index] = firstLength(style[key])
+  }
+  ;[top, right, bottom, left] = sides
+  if (style.padding !== undefined) {
+    const padding = expandSides(style.padding)
+    if (padding) [top, right, bottom, left] = [top + padding[0], right + padding[1], bottom + padding[2], left + padding[3]]
+  }
+  sides = [top, right, bottom, left]
+  for (const [key, index] of [['paddingTop', 0], ['paddingRight', 1], ['paddingBottom', 2], ['paddingLeft', 3]]) {
+    if (style[key] !== undefined) sides[index] += firstLength(style[key])
+  }
+  ;[top, right, bottom, left] = sides
+  return { x: left + right, y: top + bottom, top, right, bottom, left }
+}
+
+/** props.cellPadding → 单元格单边的水平/垂直内边距。 */
+export function tableCellPadding(props = {}) {
+  const raw = props.cellPadding
+  if (raw === undefined || raw === null || raw === '') return { x: 8, y: 8 }
+  const sides = expandSides(raw)
+  if (!sides) return { x: 8, y: 8 }
+  return { x: (sides[3] + sides[1]) / 2, y: (sides[0] + sides[2]) / 2 }
+}
+
+/**
+ * 表头真实高度：CSS 由 padding + 字号撑开，props.headerHeight 只是声明值。
+ * headerHeight=34 配 cellPadding=12 时，真实表头 42px，表格会撑高 8px 并触发溢出。
+ * 导出、画布与静态校验都读这一个函数，避免三处各算一套。
+ */
+export function tableHeaderHeight(props = {}, style = {}) {
+  const declared = Number(props.headerHeight) || 34
+  const pad = tableCellPadding(props)
+  const font = Number(style?.fontSize) || 13
+  return Math.max(declared, Math.ceil(pad.y * 2 + font * 1.5))
+}
+
 export function tableColumnWidths(widget) {
   const columns = widget.props.columns || []
   if (!columns.length) return []
-  const raw = columns.map((_, index) => Math.max(40, Number(widget.props.columnWidths?.[index]) || widget.width / columns.length))
-  const total = raw.reduce((sum, width) => sum + width, 0)
+  const inset = styleInset(widget.style)
+  const width = Math.max(1, Number(widget.width || 0) - inset.x)
+  const raw = columns.map((_, index) => Math.max(40, Number(widget.props.columnWidths?.[index]) || width / columns.length))
+  const total = raw.reduce((sum, item) => sum + item, 0)
   // px 模式：保留声明的像素值（剩余宽度补给最后一列，超宽时等比压缩），供需要精确对齐操作列的列表页使用。
   // 默认仍是 weight 模式，编辑器 GUI 的拖拽列宽依赖它，行为保持不变。
   if (widget.props.columnWidthMode === 'px') {
-    if (total <= widget.width) {
-      const rest = widget.width - total
-      return raw.map((width, index) => (index === raw.length - 1 ? width + rest : width))
+    if (total <= width) {
+      const rest = width - total
+      return raw.map((item, index) => (index === raw.length - 1 ? item + rest : item))
     }
   }
-  return raw.map(width => width * widget.width / total)
+  return raw.map(item => item * width / total)
 }

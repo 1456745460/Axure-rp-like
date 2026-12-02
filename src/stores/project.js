@@ -33,9 +33,10 @@ function createDefaultProject() {
     ],
     pages: [page],
     currentPageId: page.id,
-    // 主题令牌与按类型默认样式由 CLI 写入，GUI 只负责保留（null 表示没设置）。
+    // 主题令牌、按类型默认样式与项目级 CSS 由 CLI 写入，GUI 只负责保留（null 表示没设置）。
     theme: null,
     defaultStyles: null,
+    customCss: null,
     selectedWidgetId: null,
     selectedWidgetIds: [],
     updatedAt: null
@@ -180,6 +181,7 @@ const projectOptions = {
     snapshot() {
       return clone({ name: this.name, tree: this.tree, pages: this.pages,
         currentPageId: this.currentPageId, theme: this.theme, defaultStyles: this.defaultStyles,
+        customCss: this.customCss,
         selectedWidgetId: this.selectedWidgetId, selectedWidgetIds: this.selectedWidgetIds })
     },
     remember(before) {
@@ -241,6 +243,7 @@ const projectOptions = {
       this.currentPageId = data.currentPageId || this.pages[0]?.id || null
       this.theme = data.theme || null
       this.defaultStyles = data.defaultStyles || null
+      this.customCss = typeof data.customCss === 'string' ? data.customCss : null
       this.clearSelection()
       this.updatedAt = data.updatedAt || null
       this.clearHistory()
@@ -256,6 +259,7 @@ const projectOptions = {
         currentPageId: this.currentPageId,
         theme: this.theme ? JSON.parse(JSON.stringify(this.theme)) : null,
         defaultStyles: this.defaultStyles ? JSON.parse(JSON.stringify(this.defaultStyles)) : null,
+        customCss: this.customCss || null,
         updatedAt: this.updatedAt
       }
     },

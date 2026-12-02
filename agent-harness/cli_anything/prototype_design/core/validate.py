@@ -58,11 +58,89 @@ ERROR_CODES = frozenset(
 WARNING_CODES = frozenset({"empty_text", "overlapping"})
 
 
-def table_required_height(props: dict[str, Any]) -> int:
+def table_required_height(props: dict[str, Any], style: dict[str, Any] | None = None) -> int:
+    """表格真正需要的高度：表头（受 cellPadding 撑高）+ 行 + 边框/内边距。
+
+    ``props.headerHeight`` 只是声明值，CSS 里 th 由 padding + 字号撑开：
+    headerHeight=34 配 cellPadding=12 时真实表头 42px，导出会多出 8px。
+    这里用与 ``src/utils/editor.js`` 的 ``tableHeaderHeight`` 同一套公式，
+    静态校验和导出不再各算一套。
+    """
     rows = props.get("rows") or []
-    header = props.get("headerHeight") or DEFAULT_HEADER_HEIGHT
+    header = table_header_height(props, style)
     row_height = props.get("rowHeight") or DEFAULT_ROW_HEIGHT
-    return int(header) + len(rows) * int(row_height) + 2
+    inset_y = style_inset(style)[1]
+    return header + len(rows) * int(row_height) + 2 + int(round(inset_y))
+
+
+def table_header_height(props: dict[str, Any], style: dict[str, Any] | None = None) -> int:
+    declared = int(props.get("headerHeight") or DEFAULT_HEADER_HEIGHT)
+    pad_y = table_cell_padding_y(props)
+    font = float((style or {}).get("fontSize") or DEFAULT_TABLE_FONT_SIZE)
+    return max(declared, math.ceil(pad_y * 2 + font * 1.5))
+
+
+_PADDING_TOKEN = re.compile(r"-?\d*\.?\d+")
+
+
+def _length_parts(value: Any) -> list[float]:
+    if isinstance(value, (int, float)):
+        return [float(value)]
+    if value is None:
+        return []
+    text = str(value).strip()
+    if not text or re.fullmatch(r"(?i)none|hidden|normal|initial|inherit|unset", text):
+        return []
+    return [float(token) for token in _PADDING_TOKEN.findall(text)]
+
+
+def _expand_sides(value: Any) -> tuple[float, float, float, float] | None:
+    parts = _length_parts(value)
+    if not parts:
+        return None
+    if len(parts) == 1:
+        return (parts[0],) * 4
+    if len(parts) == 2:
+        return (parts[0], parts[1], parts[0], parts[1])
+    if len(parts) == 3:
+        return (parts[0], parts[1], parts[2], parts[1])
+    return tuple(parts[:4])  # type: ignore[return-value]
+
+
+def style_inset(style: dict[str, Any] | None) -> tuple[float, float]:
+    """style 的 border + padding → 内容盒收缩量（border-box 语义）。
+
+    与 ``src/utils/editor.js`` 的 ``styleInset`` 对齐：表格列宽按
+    ``width - inset_x`` 计算，否则 1px 边框就让 colgroup 比内容盒宽 2px。
+    """
+    style = style or {}
+    if str(style.get("boxSizing") or style.get("box-sizing") or "").strip().lower() == "content-box":
+        return 0.0, 0.0
+    top = right = bottom = left = 0.0
+    if "border" in style:
+        parts = _length_parts(style["border"])
+        size = parts[0] if parts else 0.0
+        if size:
+            top = right = bottom = left = size
+    if "borderWidth" in style:
+        sides = _expand_sides(style["borderWidth"])
+        if sides:
+            top, right, bottom, left = sides
+    for key, index in (("borderTop", 0), ("borderRight", 1), ("borderBottom", 2), ("borderLeft", 3)):
+        if key in style:
+            sides = [top, right, bottom, left]
+            sides[index] = (_length_parts(style[key]) or [0.0])[0]
+            top, right, bottom, left = sides
+    if "padding" in style:
+        sides = _expand_sides(style["padding"])
+        if sides:
+            top, right, bottom, left = top + sides[0], right + sides[1], bottom + sides[2], left + sides[3]
+    for key, index in (("paddingTop", 0), ("paddingRight", 1), ("paddingBottom", 2), ("paddingLeft", 3)):
+        if key in style:
+            sides = [top, right, bottom, left]
+            sides[index] += (_length_parts(style[key]) or [0.0])[0]
+            top, right, bottom, left = sides
+    return left + right, top + bottom
 
 
 def estimated_text_height(
@@ -205,6 +283,22 @@ def table_cell_padding(props: dict[str, Any] | None) -> float:
         return (parts[1] + parts[3]) / 2
     return parts[1]
 
+
+def table_cell_padding_y(props: dict[str, Any] | None) -> float:
+    """Vertical cell padding; ``cellPadding`` 的 2/3/4 值写法按 CSS 简写取值。"""
+    props = props or {}
+    raw = props.get("cellPadding")
+    if raw is None:
+        return float(TABLE_CELL_PADDING)
+    parts = _length_list(raw)
+    if not parts:
+        return float(TABLE_CELL_PADDING)
+    if len(parts) == 1:
+        return parts[0]
+    if len(parts) >= 3:
+        return (parts[0] + parts[2]) / 2
+    return parts[0]
+
 def validate_design(
     project: dict[str, Any],
     *,
@@ -294,7 +388,7 @@ def validate_design(
                         )
             if widget.get("type") == "table":
                 props = widget.get("props") or {}
-                need = table_required_height(props)
+                need = table_required_height(props, widget.get("style"))
                 if props.get("autoHeight") is False and need > h:
                     report(page, widget, "table_clipped", f"表格固定高 {h}px，内容需要 {need}px，末行会被裁掉")
                 elif need > h and y + need > height:
@@ -317,13 +411,16 @@ def validate_design(
                     "dangling_action",
                     f"goto 目标页面不存在：{target or '（空）'}，点击后不会切页",
                 )
-            elif kind == "toggle" and (not target or target not in widget_ids):
-                report(
-                    page,
-                    widget,
-                    "dangling_action",
-                    f"toggle 目标控件不存在：{target or '（空）'}，点击后不会显示/隐藏",
-                )
+            elif kind == "toggle":
+                targets = _action_toggle_targets(widget)
+                missing = [item for item in targets if item not in widget_ids]
+                if not targets or missing:
+                    report(
+                        page,
+                        widget,
+                        "dangling_action",
+                        f"toggle 目标控件不存在：{'、'.join(missing) or '（空）'}，点击后不会显示/隐藏",
+                    )
 
         if overlap:
             for first, second in _candidate_pairs(widgets):
@@ -408,6 +505,8 @@ def validate_render(
         }
         if isinstance(project.get("theme"), dict):
             single["theme"] = project["theme"]
+        if isinstance(project.get("customCss"), str) and project["customCss"].strip():
+            single["customCss"] = project["customCss"]
         html_text = render_html(single, {"probe": True, "bare": True})
         workdir = tempfile.mkdtemp(prefix="prototype-validate-")
         try:
@@ -477,6 +576,9 @@ def parse_render_overflow(dom: str) -> list[dict[str, Any]] | None:
             "severity": "error",
             "code": "render_overflow",
         }
+        cells = row.get("cells")
+        if isinstance(cells, list) and cells:
+            entry["cells"] = cells[:3]
         key = (str(page_id or ""), str(widget_id or ""))
         previous = seen.get(key)
         if previous is not None:
@@ -513,6 +615,22 @@ def _number(value: Any, default: float = 0) -> float:
     except (TypeError, ValueError):
         return default
     return int(number) if number.is_integer() else number
+
+
+def _action_toggle_targets(widget: dict[str, Any]) -> list[str]:
+    """All toggle targets; multi-target actions store ``targetIds``, old files ``targetId``."""
+    action = widget.get("action")
+    if isinstance(action, dict):
+        raw = action.get("targetIds")
+        if isinstance(raw, (list, tuple)) and raw:
+            return [str(item).strip() for item in raw if str(item).strip()]
+        target = action.get("targetId")
+        return [part.strip() for part in str(target).split(",") if part.strip()] if target else []
+    if isinstance(action, str) and ":" in action:
+        kind, target = action.split(":", 1)
+        if kind.strip().lower() == "toggle":
+            return [part.strip() for part in target.split(",") if part.strip()]
+    return []
 
 
 def _action_target(widget: dict[str, Any]) -> tuple[str, str]:
@@ -622,6 +740,8 @@ def _table_column_widths(widget: dict[str, Any]) -> list[float]:
     table_width = float(widget.get("width") or 0)
     if table_width <= 0:
         table_width = float(count * 120)
+    else:
+        table_width = max(1.0, table_width - style_inset(widget.get("style"))[0])
     declared = props.get("columnWidths") or []
     mode = str(props.get("columnWidthMode") or "").strip().lower()
     if mode in {"%", "percent", "percentage"}:

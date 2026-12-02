@@ -1,6 +1,6 @@
-import { paginationState, tableColumnWidths } from './editor.js'
+import { paginationState, styleInset, tableCellPadding, tableColumnWidths, tableHeaderHeight } from './editor.js'
 import { arrowGeometry } from './arrow.js'
-import { renderIconSvg, resolveIconName } from './icons.js'
+import { hasIcon, renderIconSvg, resolveIconName } from './icons.js'
 import { PROJECT_SCRIPT_ID, stringifyProjectDocument } from './projectFile.js'
 import { styleToCssText } from './style.js'
 import { sanitizeHtmlContent, scopeHtmlContent, htmlScopeToken } from './htmlContent.js'
@@ -115,9 +115,13 @@ export function normalizeAction(widget) {
   if (!raw || typeof raw !== 'object') return null
   const type = String(raw.type || '').trim()
   if (!ACTION_TYPES.includes(type)) return null
-  const targetId = raw.targetId ?? raw.target ?? null
+  const rawTarget = raw.targetId ?? raw.target ?? null
+  const targetIds = Array.isArray(raw.targetIds) && raw.targetIds.length
+    ? raw.targetIds.map((item) => String(item).trim()).filter(Boolean)
+    : rawTarget ? String(rawTarget).split(',').map((item) => item.trim()).filter(Boolean) : []
+  const targetId = targetIds[0] ?? null
   const url = raw.url ?? (type === 'url' ? targetId : null)
-  return { type, targetId, url }
+  return { type, targetId, targetIds, url }
 }
 
 // ---- 内联图标：renderIconSvg 出的是 100% 宽高的 svg，尺寸由外层盒子定 ----
@@ -220,11 +224,27 @@ export function parseRowAction(action) {
 }
 
 /**
- * 操作列宽度：2-3 个小按钮落在 96-132px，4 个按钮给到 144px——再窄一行文字按钮会
- * 横向溢出单元格（溢出探针会把它记成 render_overflow）。仍按动作数计算，不读文本。
+ * 操作列宽度：按动作文案估宽（CJK 12px / 其它约 6.7px），再给单元格内边距留位置。
+ * 旧实现只数动作个数，两个 4 字中文动作（设为默认 / 复制路径）只能分到 96px，
+ * 文字按钮就会横向溢出单元格。传数字时保留旧的粗估公式，兼容已有调用与测试。
  */
-export function rowActionColumnWidth(count) {
-  return Math.min(160, Math.max(96, Number(count || 0) * 32 + 16))
+const ROW_ACTION_FONT = 12
+export function actionLabelWidth(text) {
+  let width = 0
+  for (const char of String(text ?? '')) {
+    width += /[\u2e80-\u9fff\uff00-\uffef\ufe30-\ufe4f]/.test(char) ? ROW_ACTION_FONT : ROW_ACTION_FONT * 0.56
+  }
+  return width
+}
+
+export function rowActionColumnWidth(countOrActions, cellPadding = 8) {
+  if (!Array.isArray(countOrActions)) {
+    return Math.min(160, Math.max(96, Number(countOrActions || 0) * 32 + 16))
+  }
+  if (!countOrActions.length) return 0
+  const widths = countOrActions.map((action) => actionLabelWidth(action?.text))
+  const labels = widths.reduce((sum, width) => sum + width, 0) + Math.max(0, widths.length - 1) * 10
+  return Math.min(240, Math.max(96, Math.ceil(labels + Number(cellPadding || 0) * 2 + 4)))
 }
 
 // 动作与稳定 id 都注入控件根元素，导出脚本用事件委托处理，不依赖控件类型。
@@ -233,7 +253,8 @@ function withInteraction(html, widget) {
   const attrs = [`data-widget-id="${escapeAttr(widget.id || '')}"`]
   if (action) {
     attrs.push(`data-action="${escapeAttr(action.type)}"`)
-    if (action.targetId) attrs.push(`data-action-target="${escapeAttr(action.targetId)}"`)
+    // toggle 的多目标用逗号串进同一个属性；goto 只有一个。
+    if (action.targetIds?.length) attrs.push(`data-action-target="${escapeAttr(action.targetIds.join(','))}"`)
     if (action.url) attrs.push(`data-action-url="${escapeAttr(action.url)}"`)
   }
   return html.replace(/^(\s*<[a-zA-Z][^\s/>]*)/, (match, tag) => `${tag} ${attrs.join(' ')}`)
@@ -265,6 +286,7 @@ export function buildExportHtml(project, options = {}) {
   const probe = options.probe === true
   // 主题令牌只在有值时注入：无 theme 的项目产物与之前逐字节一致。
   const themeVars = themeCssVariables(project.theme)
+  const customCss = typeof project.customCss === 'string' ? project.customCss.trim() : ''
 
   const pageMap = Object.fromEntries(pages.map((p) => [p.id, p]))
 
@@ -317,9 +339,10 @@ export function buildExportHtml(project, options = {}) {
       case 'icon':
         return `<div class="w-icon" data-icon="${resolveIconName(props.icon)}" style="${style};display:flex;align-items:center;justify-content:center;color:${escapeAttr(w.style?.color || '#409eff')}">${renderIconSvg(props.icon)}</div>`
       case 'button': {
-        // props.icon 让图标真的在按钮里（以前只能叠一个 icon 控件，还被重叠检查抓）。
+        // props.icon 让图标真的在按钮里；没有文案时输出纯图标按钮（bell / 关闭 / 刷新），
+        // 不再回落成「按钮」——按钮里写 icon 却得到两个字是以前的坑。
         const icon = renderInlineIcon(props.icon)
-        const label = text || '按钮'
+        const label = props.iconOnly === true ? '' : (text || (icon ? '' : '按钮'))
         const body = icon ? (props.iconPosition === 'right' ? `${label}${icon}` : `${icon}${label}`) : label
         return `<button class="w-btn" style="${style};display:inline-flex;align-items:center;justify-content:center;gap:6px;">${body}</button>`
       }
@@ -338,8 +361,11 @@ export function buildExportHtml(project, options = {}) {
         // verticalAlign 让指标卡的数值/注释在同一盒子里对齐，不再靠调 y 猜行高。
         const vertical = props.verticalAlign === 'middle' ? 'center' : props.verticalAlign === 'bottom' ? 'flex-end' : props.verticalAlign ? 'flex-start' : ''
         const align = w.style?.textAlign === 'center' ? 'center' : w.style?.textAlign === 'right' ? 'flex-end' : 'flex-start'
-        const layout = vertical ? `display:flex;flex-direction:column;justify-content:${vertical};align-items:${align};` : ''
-        return `<div class="w-text" style="${layout}${style}">${text || '文本'}</div>`
+        const layout = props.ellipsis === true ? '' : vertical ? `display:flex;flex-direction:column;justify-content:${vertical};align-items:${align};` : ''
+        // props.ellipsis：单行省略，title 保留完整文本（长路径不再靠手动改短）。
+        const ellipsis = props.ellipsis === true ? 'display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;' : ''
+        const title = props.ellipsis === true ? ` title="${escapeAttr(String(w.props?.text ?? ''))}"` : ''
+        return `<div class="w-text" style="${layout}${style};${ellipsis}"${title}>${text || '文本'}</div>`
       }
       case 'image':
         return `<div class="w-image" style="${style};display:flex;align-items:center;justify-content:center;background:#f3f4f6;border:1px dashed #d1d5db;color:#9ca3af;font-size:12px;">${w.props?.src ? `<img src="${escapeAttr(w.props.src)}" alt="" style="max-width:100%;max-height:100%;object-fit:contain;" />` : '图片占位'}</div>`
@@ -473,11 +499,31 @@ export function buildExportHtml(project, options = {}) {
           var dx = box.scrollWidth - box.clientWidth;
           if (dy > 1 || dx > 1) {
             var panel = node.closest('.page-panel');
+            // 表格再细一层：找出最宽单元格，告诉调用方该改哪一列。
+            var cells = [];
+            var table = node.querySelector('table');
+            if (table) {
+              var worst = null;
+              table.querySelectorAll('th,td').forEach(function (cell) {
+                if (cell.getAttribute('data-ellipsis') === '1') return;
+                var over = cell.scrollWidth - cell.clientWidth;
+                if (over <= 1 || (worst && over <= worst.dx)) return;
+                var tr = cell.parentElement;
+                var head = tr.parentElement && tr.parentElement.tagName.toLowerCase() === 'thead';
+                worst = {
+                  row: head ? -1 : Array.prototype.indexOf.call(tr.parentElement.children, tr),
+                  col: Array.prototype.indexOf.call(tr.children, cell),
+                  dx: over
+                };
+              });
+              if (worst) cells.push(worst);
+            }
             rows.push({
               id: node.getAttribute('data-widget-id'),
               pageId: panel ? panel.getAttribute('data-page-id') : '',
               dy: Math.max(0, dy),
-              dx: Math.max(0, dx)
+              dx: Math.max(0, dx),
+              cells: cells
             });
           }
         });
@@ -572,6 +618,7 @@ export function buildExportHtml(project, options = {}) {
     body.bare .main { padding: 0; }
     body.bare .page-stage { border: 0; border-radius: 0; box-shadow: none; margin: 0; }
   </style>
+  ${customCss ? `<style id="project-custom-css">${customCss.replace(/<\/style/gi, '<\\/style')}</style>` : ''}
 </head>
 <body${bare ? ' class="bare"' : ''}>
   <div class="${showOutline ? 'layout' : 'layout no-outline'}">
@@ -626,7 +673,11 @@ export function buildExportHtml(project, options = {}) {
       var FIT_ENABLED = ${fit ? 'true' : 'false'}
       function fitStage() {
         if (!FIT_ENABLED || !mainEl) return;
-        var avail = mainEl.clientWidth - 48;
+        // 只减 main 的真实左右内边距：--no-outline 时 padding 为 0，1440 视口就是 1:1。
+        var mainStyle = window.getComputedStyle(mainEl);
+        var avail = mainEl.clientWidth
+          - (parseFloat(mainStyle.paddingLeft) || 0)
+          - (parseFloat(mainStyle.paddingRight) || 0);
         panels.forEach(function (panel) {
           var stage = panel.querySelector('.page-stage');
           if (!stage) return;
@@ -679,8 +730,10 @@ export function buildExportHtml(project, options = {}) {
           var rowUrl = trigger.getAttribute('data-row-url');
           if (rowUrl) window.open(rowUrl, '_blank', 'noopener');
         } else if (type === 'toggle') {
-          var rowNode = widgetById(target);
-          if (rowNode) rowNode.style.display = rowNode.style.display === 'none' ? '' : 'none';
+          String(target || '').split(',').forEach(function (item) {
+            var rowNode = widgetById(item.trim());
+            if (rowNode) rowNode.style.display = rowNode.style.display === 'none' ? '' : 'none';
+          });
         } else if (type === 'back') {
           history.back();
         }
@@ -696,9 +749,11 @@ export function buildExportHtml(project, options = {}) {
           event.preventDefault();
           if (targetId) show(targetId);
         } else if (type === 'toggle') {
-          var node = widgetById(targetId);
-          if (!node) return;
-          node.style.display = node.style.display === 'none' ? '' : 'none';
+          // 多目标：遮罩 + 面板一起显隐（逗号分隔）。
+          String(targetId || '').split(',').forEach(function (item) {
+            var node = widgetById(item.trim());
+            if (node) node.style.display = node.style.display === 'none' ? '' : 'none';
+          });
         } else if (type === 'back') {
           event.preventDefault();
           history.back();
@@ -729,26 +784,39 @@ ${probeScript}  <script type="application/json" id="${PROJECT_SCRIPT_ID}">${stri
 }
 
 function renderTableCell(cell, columnAlign) {
-  // 单元格可以是字串，也可以是 {text,color,background,bold,align,link} 对象。
+  // 单元格可以是字串，也可以是对象：
+  // {text,color,background,bold,align,link,tag,icon,ellipsis}
   // link 是 #page-x 时渲染站内 <a href>（导出脚本监听 hashchange 切页），否则新窗口打开。
+  // tag 把颜色/底色收进一枚胶囊（td 不再整格铺色），icon 前置 Element 图标，
+  // ellipsis 单行省略并用 title 保留全文。
   if (cell && typeof cell === 'object' && !Array.isArray(cell)) {
     const align = cell.align || columnAlign
     const rawLink = typeof cell.link === 'string' ? cell.link.trim() : ''
     const link = rawLink && !UNSAFE_LINK.test(rawLink) ? rawLink : ''
+    const ellipsis = cell.ellipsis === true
+    let content = escapeHtml(cell.text ?? '')
+    if (cell.icon) {
+      content = `<span style="display:inline-flex;align-items:center;gap:4px;max-width:100%;">${renderInlineIcon(cell.icon)}<span>${content}</span></span>`
+    }
+    if (cell.tag) {
+      content = `<span style="display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 8px;border-radius:6px;font-size:12px;font-weight:500;white-space:nowrap;background:${escapeAttr(cell.background || '#f2f4f8')};color:${escapeAttr(cell.color || '#475467')};">${content}</span>`
+    }
     const cellStyle = [
       align ? `text-align:${align}` : '',
-      cell.color ? `color:${cell.color}` : '',
-      cell.background ? `background:${cell.background}` : '',
+      cell.color && !cell.tag ? `color:${cell.color}` : '',
+      cell.background && !cell.tag ? `background:${cell.background}` : '',
       cell.bold ? 'font-weight:600' : '',
-      cell.link ? 'cursor:pointer' : ''
+      cell.link ? 'cursor:pointer' : '',
+      ellipsis ? 'white-space:nowrap;text-overflow:ellipsis;overflow:hidden' : ''
     ].filter(Boolean).join(';')
-    const content = escapeHtml(cell.text ?? '')
+    const ellipsisAttr = ellipsis ? ' data-ellipsis="1"' : ''
     const body = link
       ? /^#page-/.test(link)
         ? `<a class="cell-link" href="${escapeAttr(link)}">${content}</a>`
         : `<a class="cell-link" href="${escapeAttr(link)}" target="_blank" rel="noopener">${content}</a>`
       : content
-    return `<td${cellStyle ? ` style="${cellStyle}"` : ''}>${body}</td>`
+    const title = ellipsis && !link ? ` title="${escapeAttr(String(cell.text ?? ''))}"` : ''
+    return `<td${cellStyle ? ` style="${cellStyle}"` : ''}${title}${ellipsisAttr}>${body}</td>`
   }
   return `<td${columnAlign ? ` style="text-align:${columnAlign}"` : ''}>${escapeHtml(String(cell ?? ''))}</td>`
 }
@@ -789,8 +857,12 @@ function renderTable(w, style) {
   // 操作列从数据列的可用宽度里让出（最多占 60%），colgroup 始终比列数多一格但总宽不变，避免错位。
   const widths = tableColumnWidths(w)
   const widthTotal = widths.reduce((sum, value) => sum + value, 0)
+  const cellPadding = tableCellPadding(w.props)
   const actionWidth = rowActions.length
-    ? Math.min(rowActionColumnWidth(rowActions.length), widthTotal > 0 ? widthTotal * 0.6 : rowActionColumnWidth(rowActions.length))
+    ? Math.min(
+        rowActionColumnWidth(rowActions, cellPadding.x),
+        widthTotal > 0 ? widthTotal * 0.6 : rowActionColumnWidth(rowActions, cellPadding.x)
+      )
     : 0
   const dataWidths = actionWidth > 0 && widthTotal > 0
     ? widths.map((value) => Math.round((value * (widthTotal - actionWidth) / widthTotal) * 10) / 10)
@@ -802,9 +874,11 @@ function renderTable(w, style) {
   // 表格高度不足会静默裁掉末行，这是最容易“看起来没问题”的错误。autoHeight（默认开）
   // 按表头与行高算出真实高度并补到容器上，绝不小于声明高度。
   const rowHeight = Number(w.props?.rowHeight) || 36
-  const headerHeight = Number(w.props?.headerHeight) || 34
+  // 表头真实高度由 cellPadding + 字号撑开（见 editor.js tableHeaderHeight）；
+  // 容器高度再补上边框/内边距吃掉的垂直空间，否则 1px 边框就会让内容盒矮 2px。
+  const headerHeight = tableHeaderHeight(w.props, w.style)
   const declared = Number(w.height) || 0
-  const needed = headerHeight + rows.length * rowHeight + 2
+  const needed = headerHeight + rows.length * rowHeight + 2 + styleInset(w.style).y
   const declaredStyle = w.props?.autoHeight === false || needed <= declared ? style : `${style};height:${needed}px`
   // 外观：variant 控制描边（bordered/plain/zebra），颜色/内边距走 --tb-* 变量。
   const variant = tableVariant(w.props)
@@ -823,19 +897,28 @@ export function feedbackColors(variant) {
     { background: '#edf5ff', color: '#409eff', border: '#d9ecff' }
 }
 
+// 反馈类控件的 icon 历史上是字形（'ⓘ' / '⚠'）。现在先按 Element 图标名解析，
+// 命中就渲染 SVG，否则原样输出字形，旧项目不破。
+function feedbackIcon(name) {
+  const value = name === undefined || name === null || name === '' ? 'ⓘ' : String(name)
+  return hasIcon(value)
+    ? `<span style="display:inline-flex;width:1em;height:1em;flex:0 0 auto;">${renderIconSvg(value)}</span>`
+    : escapeHtml(value)
+}
+
 export function renderFeedbackHtml(widget) {
   const props = widget.props || {}
   if (widget.type === 'alert') {
     const colors = feedbackColors(props.variant)
     const style = widget.style || {}
-    const icon = props.icon ?? 'ⓘ'
-    return `<div class="w-alert" style="width:100%;height:100%;box-sizing:border-box;display:flex;align-items:center;gap:8px;padding:8px 12px;background:${escapeAttr(style.background || colors.background)};color:${escapeAttr(style.color || colors.color)};border:${escapeAttr(style.border || '1px solid ' + colors.border)};border-radius:${Number(style.borderRadius ?? 4)}px;white-space:pre-wrap;${style.fontSize ? 'font-size:' + Number(style.fontSize) + 'px;' : ''}"><span aria-hidden="true">${escapeHtml(icon)}</span><div><div>${escapeHtml(props.text ?? '提示信息')}</div>${props.description ? '<div style="font-size:12px;margin-top:4px;">' + escapeHtml(props.description) + '</div>' : ''}</div></div>`
+    const icon = feedbackIcon(props.icon)
+    return `<div class="w-alert" style="width:100%;height:100%;box-sizing:border-box;display:flex;align-items:center;gap:8px;padding:8px 12px;background:${escapeAttr(style.background || colors.background)};color:${escapeAttr(style.color || colors.color)};border:${escapeAttr(style.border || '1px solid ' + colors.border)};border-radius:${Number(style.borderRadius ?? 4)}px;white-space:pre-wrap;${style.fontSize ? 'font-size:' + Number(style.fontSize) + 'px;' : ''}"><span aria-hidden="true" style="display:inline-flex;flex:0 0 auto;">${icon}</span><div><div>${escapeHtml(props.text ?? '提示信息')}</div>${props.description ? '<div style="font-size:12px;margin-top:4px;">' + escapeHtml(props.description) + '</div>' : ''}</div></div>`
   }
   if (widget.type === 'loading') return `<div class="w-loading" style="width:100%;height:100%;background:rgba(255,255,255,.9);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;color:#409eff;font-size:14px;"><div class="prototype-loading-spinner"></div><span>${escapeHtml(props.text || '加载中…')}</span></div>`
   if (widget.type === 'message') {
     const colors = feedbackColors(props.variant)
     const style = widget.style || {}
-    return `<div class="w-message" style="width:100%;height:100%;display:flex;align-items:center;gap:10px;padding:12px 16px;border-radius:${Number(style.borderRadius ?? 4)}px;border:${escapeAttr(style.border || '1px solid ' + colors.border)};background:${escapeAttr(style.background || colors.background)};color:${escapeAttr(style.color || colors.color)};font-size:${Number(style.fontSize ?? 14)}px;">${escapeHtml(props.icon ?? 'ⓘ')} <span>${escapeHtml(props.text ?? '')}</span></div>`
+    return `<div class="w-message" style="width:100%;height:100%;display:flex;align-items:center;gap:10px;padding:12px 16px;border-radius:${Number(style.borderRadius ?? 4)}px;border:${escapeAttr(style.border || '1px solid ' + colors.border)};background:${escapeAttr(style.background || colors.background)};color:${escapeAttr(style.color || colors.color)};font-size:${Number(style.fontSize ?? 14)}px;">${feedbackIcon(props.icon)} <span>${escapeHtml(props.text ?? '')}</span></div>`
   }
   const button = 'padding:7px 16px;border-radius:4px;font:inherit;cursor:pointer;'
   return `<div class="w-${escapeAttr(widget.type)} feedback-box" style="width:100%;height:100%;display:flex;flex-direction:column;padding:20px 24px;border:1px solid #ebeef5;border-radius:6px;background:white;box-shadow:0 4px 16px #0002;font-size:14px;"><div style="display:flex;justify-content:space-between;font-size:18px;color:#303133;"><span>${escapeHtml(props.title || '提示')}</span><button class="feedback-close" style="border:0;background:none;color:#909399;font-size:20px;cursor:pointer;" aria-label="关闭">×</button></div><div style="flex:1;padding:20px 0;color:#606266;white-space:pre-wrap;overflow:auto;">${escapeHtml(props.content)}</div><div style="display:flex;justify-content:flex-end;gap:12px;"><button class="feedback-cancel" style="${button}background:white;border:1px solid #dcdfe6;color:#606266;">${escapeHtml(props.cancelText || '取消')}</button><button class="feedback-confirm" style="${button}background:#409eff;border:1px solid #409eff;color:white;">${escapeHtml(props.confirmText || '确定')}</button></div></div>`

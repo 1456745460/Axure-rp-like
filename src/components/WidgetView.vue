@@ -112,7 +112,19 @@ function renderWidget(w) {
           innerHTML: w.type === 'arrow' ? renderArrowSvg(w) : renderIconSvg(w.props?.icon)
         })
       }
-    case 'button':
+    case 'button': {
+      // 与导出同规则：有 icon 时不再补「按钮」文案，iconOnly 只留图标。
+      const iconName = w.props?.icon
+      const icon = iconName
+        ? h('span', {
+            style: { display: 'inline-flex', width: '1em', height: '1em', flex: '0 0 auto' },
+            innerHTML: renderIconSvg(iconName)
+          })
+        : null
+      const label = w.props?.iconOnly === true ? '' : (text || (icon ? '' : '按钮'))
+      const children = icon
+        ? (w.props.iconPosition === 'right' ? [label, icon] : [icon, label])
+        : [label]
       return {
         render: () =>
           h(
@@ -124,22 +136,28 @@ function renderWidget(w) {
                 background: user.background || '#409eff',
                 color: user.color || '#fff',
                 borderRadius: user.borderRadius || '4px',
+                gap: '6px',
                 justifyContent: 'center',
                 cursor: 'default'
               }
             },
-            text || '按钮'
+            children.filter((child) => child !== '')
           )
       }
+    }
     case 'text':
       return {
         render: () =>
           h('div', {
+            title: w.props?.ellipsis === true ? text : undefined,
             style: {
               ...style,
               display: 'block',
               lineHeight: user.lineHeight ?? 1.5,
-              padding: user.padding ?? '4px 0'
+              padding: user.padding ?? '4px 0',
+              ...(w.props?.ellipsis === true
+                ? { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }
+                : {})
             }
           }, text || '文本')
       }
@@ -392,7 +410,33 @@ function renderWidget(w) {
       // 画布与导出同样在表尾追加操作列：单元格 link 显示为主色，动作按钮保持静态小字样式。
       const canvasCell = (cell, rowIndex) => {
         const item = cell && typeof cell === 'object' ? cell : null
+        const ellipsis = item?.ellipsis === true
+        let content = item ? String(item.text ?? '') : String(cell ?? '')
+        // 与导出同规则：tag 把颜色/底色收进胶囊，icon 前置图标，ellipsis 单行省略。
+        if (item?.icon) {
+          content = h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '4px', maxWidth: '100%' } }, [
+            h('span', { style: { display: 'inline-flex', width: '1em', height: '1em', flex: '0 0 auto' }, innerHTML: renderIconSvg(item.icon) }),
+            h('span', content)
+          ])
+        }
+        if (item?.tag) {
+          content = h('span', {
+            style: {
+              display: 'inline-flex',
+              alignItems: 'center',
+              height: '22px',
+              padding: '0 8px',
+              borderRadius: '6px',
+              fontSize: '12px',
+              fontWeight: 500,
+              whiteSpace: 'nowrap',
+              background: item.background || '#f2f4f8',
+              color: item.color || '#475467'
+            }
+          }, content)
+        }
         return h('td', {
+          title: ellipsis ? String(item?.text ?? '') : undefined,
           style: {
             borderTop: cellBorder('top'),
             borderLeft: cellBorder('left'),
@@ -400,11 +444,14 @@ function renderWidget(w) {
             borderBottom: cellBorder('bottom'),
             padding: cellPadding,
             textAlign: item && item.align,
-            color: item && (item.color || (item.link ? '#2563eb' : undefined)),
-            background: (item && item.background) || rowStripe(rowIndex),
-            fontWeight: item && item.bold ? 600 : undefined
+            color: item && !item.tag ? (item.color || (item.link ? '#2563eb' : undefined)) : undefined,
+            background: item && !item.tag ? (item.background || rowStripe(rowIndex)) : rowStripe(rowIndex),
+            fontWeight: item && item.bold ? 600 : undefined,
+            whiteSpace: ellipsis ? 'nowrap' : undefined,
+            overflow: ellipsis ? 'hidden' : undefined,
+            textOverflow: ellipsis ? 'ellipsis' : undefined
           }
-        }, item ? String(item.text ?? '') : String(cell ?? ''))
+        }, content)
       }
       const headCellStyle = {
         borderTop: cellBorder('top'),

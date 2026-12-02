@@ -86,6 +86,9 @@ def export_png_zip(
                 "pages": [page],
                 "currentPageId": page["id"],
             }
+            # 项目级 CSS 必须跟着每一页的单页 HTML 走，否则 PNG 与原型的字体/表格样式不一致。
+            if isinstance(project.get("customCss"), str) and project["customCss"].strip():
+                page_project["customCss"] = project["customCss"]
             html = render_html(page_project, {"bare": True})
             html_path = os.path.join(folder, "index.html")
             _write_text(html_path, html)
@@ -169,6 +172,8 @@ def export_png_page(
     only needs the pixels.
     """
     output_path = os.path.abspath(output_path)
+    if os.path.isdir(output_path):
+        raise DocumentError(f"输出路径是目录，单页截图需要 .png 文件路径：{output_path}")
     if os.path.exists(output_path) and not overwrite:
         raise DocumentError(f"导出文件已存在，拒绝覆盖：{output_path}。需要覆盖时请加 --overwrite")
     target = find_page(project, resolve_page_id(project, page))
@@ -185,6 +190,8 @@ def export_png_page(
         single["theme"] = project["theme"]
     if isinstance(project.get("defaultStyles"), dict):
         single["defaultStyles"] = project["defaultStyles"]
+    if isinstance(project.get("customCss"), str) and project["customCss"].strip():
+        single["customCss"] = project["customCss"]
     html = render_html(single, {"bare": True})
     workdir = tempfile.mkdtemp(prefix="prototype-page-png-")
     try:

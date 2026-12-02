@@ -341,7 +341,8 @@ test('table grows to fit every row instead of clipping the last one', () => {
     props: { headerHeight: 34, rowHeight: 36, rows: [['1'], ['2'], ['3'], ['4'], ['5']] }
   })
   const html = buildExportHtml(store.toJSON())
-  assert.ok(html.includes('height:216px'), '34 + 5*36 + 2 = 216')
+  // 表头真实高度由 cellPadding(8) + 字号(13*1.5) 撑到 36，而不是声明的 34。
+  assert.ok(html.includes('height:218px'), '36 + 5*36 + 2 = 218')
 })
 
 test('px column widths keep declared pixels and give the remainder to the last column', () => {

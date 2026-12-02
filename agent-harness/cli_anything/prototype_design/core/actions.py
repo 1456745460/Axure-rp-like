@@ -34,7 +34,10 @@ def parse_action(spec: str | None) -> dict[str, Any] | None:
             raise DocumentError(f"--action 的 JSON 不合法：{exc}") from exc
         if not isinstance(data, dict):
             raise DocumentError("--action 的 JSON 必须是对象，例如 {\"type\":\"goto\",\"targetId\":\"page_1\"}")
-        return _normalize(data.get("type"), data.get("targetId") or data.get("target"), data.get("url"))
+        targets = data.get("targetIds") or data.get("targets")
+        if targets is None:
+            targets = data.get("targetId") or data.get("target")
+        return _normalize(data.get("type"), targets, data.get("url"))
     if ":" in text:
         kind, target = text.split(":", 1)
         return _normalize(kind, target.strip(), None)
@@ -57,9 +60,19 @@ def validate_action(project: dict[str, Any], action: dict[str, Any] | None) -> d
             raise DocumentError("goto 动作需要目标页面 id，例如 --action goto:page_xxx")
         action = {**action, "targetId": _resolve_page(project, str(target))}
     elif kind == "toggle":
-        if not target:
+        targets = action_targets(action)
+        if not targets:
             raise DocumentError("toggle 动作需要目标控件 id，例如 --action toggle:w_xxx")
-        action = {**action, "targetId": _resolve_widget(project, str(target))}
+        resolved: list[str] = []
+        for item in targets:
+            widget_id = _resolve_widget(project, item)
+            if widget_id not in resolved:
+                resolved.append(widget_id)
+        action = {**action, "targetId": resolved[0]}
+        if len(resolved) > 1:
+            action["targetIds"] = resolved
+        else:
+            action.pop("targetIds", None)
     elif kind == "url":
         if not action.get("url"):
             raise DocumentError("url 动作需要链接，例如 --action url:https://example.com")
@@ -89,10 +102,29 @@ def _resolve_widget(project: dict[str, Any], target: str) -> str:
     raise DocumentError(f"toggle 目标控件不存在：{target}。用 widget find 查看控件 id 或名称")
 
 
+def action_targets(action: dict[str, Any] | None) -> list[str]:
+    """Every toggle target, tolerating the old single ``targetId`` form."""
+    if not action:
+        return []
+    raw = action.get("targetIds")
+    if isinstance(raw, (list, tuple)):
+        targets = [str(item).strip() for item in raw if str(item).strip()]
+        if targets:
+            return targets
+    target = action.get("targetId")
+    if not target:
+        return []
+    return [part.strip() for part in str(target).split(",") if part.strip()]
+
+
 def action_summary(action: dict[str, Any] | None) -> dict[str, Any] | None:
     if not action:
         return None
-    return {key: action[key] for key in ("type", "targetId", "url") if action.get(key)}
+    summary = {key: action[key] for key in ("type", "targetId", "url") if action.get(key)}
+    targets = action_targets(action)
+    if len(targets) > 1:
+        summary["targetIds"] = targets
+    return summary
 
 
 def dangling_actions(project: dict[str, Any]) -> list[dict[str, Any]]:
@@ -116,10 +148,15 @@ def dangling_actions(project: dict[str, Any]) -> list[dict[str, Any]]:
             if not isinstance(action, dict):
                 continue
             kind = action.get("type")
-            target = action.get("targetId")
-            broken = (kind == "goto" and target not in page_ids) or (
-                kind == "toggle" and target not in widget_ids
-            )
+            if kind == "goto":
+                broken = action.get("targetId") not in page_ids
+                missing = [action.get("targetId")] if broken else []
+            elif kind == "toggle":
+                targets = action_targets(action)
+                missing = [item for item in targets if item not in widget_ids]
+                broken = bool(missing) or not targets
+            else:
+                continue
             if not broken:
                 continue
             rows.append(
@@ -128,7 +165,8 @@ def dangling_actions(project: dict[str, Any]) -> list[dict[str, Any]]:
                     "pageName": page.get("name"),
                     "widgetId": widget.get("id"),
                     "type": kind,
-                    "targetId": target,
+                    "targetId": action.get("targetId"),
+                    **({"targetIds": action_targets(action)} if len(action_targets(action)) > 1 else {}),
                 }
             )
     return rows
@@ -140,12 +178,23 @@ def _normalize(kind: Any, target: Any, url: Any) -> dict[str, Any]:
         raise DocumentError(f"action.type 只能是 {'、'.join(ACTION_TYPES)}，收到：{kind}")
     if name == "back":
         return {"type": "back"}
-    target = str(target).strip() if target is not None else None
     if name == "url":
         link = str(url or target or "").strip()
         if not link:
             raise DocumentError("url 动作需要链接，例如 --action url:https://example.com")
         return {"type": "url", "url": link}
-    if not target:
+    raw = target if isinstance(target, (list, tuple)) else str(target or "").split(",")
+    targets: list[str] = []
+    for item in raw:
+        value = str(item).strip()
+        if value and value not in targets:
+            targets.append(value)
+    if not targets:
         raise DocumentError(f"{name} 动作需要目标，例如 --action {name}:<id>")
-    return {"type": name, "targetId": target}
+    if name == "toggle":
+        if len(targets) > 1:
+            return {"type": "toggle", "targetId": targets[0], "targetIds": targets}
+        return {"type": "toggle", "targetId": targets[0]}
+    if len(targets) > 1:
+        raise DocumentError("goto 动作只能有一个目标页面")
+    return {"type": name, "targetId": targets[0]}
