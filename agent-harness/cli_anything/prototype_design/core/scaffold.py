@@ -163,6 +163,7 @@ def _label(
     align: str = "left",
     widget_id: str | None = None,
     action: dict[str, Any] | None = None,
+    hidden: bool | None = None,
 ) -> str:
     # 盒高不足会把文字裁掉或压到下一行控件上，因此按字体大小自动撑高。
     fitted = _fit_height(text, width, size, minimum=int(height))
@@ -179,6 +180,7 @@ def _label(
         name=text,
         widget_id=widget_id,
         action=action,
+        hidden=hidden,
     )
 
 
@@ -1328,6 +1330,7 @@ def add_modal(
             size=16,
             color=TEXT_COLOR,
             bold=True,
+            hidden=True,
         )
     )
     if body_text:
@@ -1342,6 +1345,7 @@ def add_modal(
                 max(22, body_h),
                 size=13,
                 color=MUTED_TEXT,
+                hidden=True,
             )
         )
     button_y = panel_y + panel_height - 28 - 38
