@@ -5,7 +5,7 @@ Agent-native CLI for the Axure-like prototype editor in this repository.
 ## Backend
 
 Do not reimplement the editor. Project files are the editor document JSON
-(`name`, `tree`, `pages`, `currentPageId`, optional `theme` and `defaultStyles`). Widget
+(`name`, `tree`, `pages`, `currentPageId`, optional `theme`, `defaultStyles` and `customCss`). Widget
 defaults and HTML export call Node:
 
 ```
@@ -21,20 +21,20 @@ Required: Node.js, repository `src/utils/exportHtml.js`. Override the repo root 
 
 ## State
 
-- Project file: editor document only (plus optional `theme` design tokens and `defaultStyles`
-  per-type style baseline; the editor preserves both on save).
+- Project file: editor document only (plus optional `theme` design tokens, `defaultStyles`
+  per-type style baseline and `customCss`; the editor preserves all three on save).
 - Undo/redo (max 60) and the `current.json` pointer to the last created/opened project:
   `~/.cli-anything/prototype-design/sessions/`, never next to the project JSON.
 - One-shot mutations auto-save unless `--dry-run`. REPL does not auto-save.
 
 ## Commands
 
-`project` (`new/open/save/info/theme/styles/outline/diff/sync-chrome`), `page`
+`project` (`new/open/save/info/theme/styles/css/outline/diff/sync-chrome`), `page`
 (`add/list/get/rename/switch/duplicate/delete/resize/clear/replace`), `tree`,
 `widget` (`add/set/upsert/find/move/resize/order/clear/remove/list/batch/types/icons/styles`),
-`layout`, `scaffold` (`admin/stats/table/form/state/field`), `validate`
+`layout`, `scaffold` (`admin/stats/table/form/state/field/modal`), `validate`
 (`--overlap --render --allow-layer --ignore-widget --fail-on`), `export html|png`
-(`--landing`, `--only`), `render` (single-page PNG), `serve` (`--detach`), `undo`, `redo`,
+(`--landing`, `--only`), `render` (one or more PNGs), `serve` (`--detach`), `undo`, `redo`,
 `status`. No subcommand opens the REPL.
 
 ## Contracts
@@ -60,6 +60,22 @@ Required: Node.js, repository `src/utils/exportHtml.js`. Override the repo root 
   widget's box is treated as decoration by the overlap check (`props.ignoreOverlap` opts out).
 - `table.rowActions` and `cell.link` are real links in the exported HTML and share the
   widget action delegation (`goto/toggle/url/back`); `goto:` also accepts a page name.
+  Action-column width is estimated from the labels (CJK 12px/char, 96–240px, ≤60% of the
+  table) instead of counting actions.
+- Cell objects also accept `tag`, `icon` and `ellipsis`; `text` accepts `props.ellipsis`.
+  `button` renders icon-only when `text` is empty and `icon` is set (`props.iconOnly`).
+- Multi-target actions: `toggle:a,b` stores `targetIds` (single target keeps `targetId`);
+  every target is validated, remapped on page duplicate/sync-chrome and toggled on click.
+  `--hidden` writes `style.display='none'`, so a trigger with the same toggle opens a modal.
+  `scaffold modal` builds the hidden overlay/panel/text/buttons and returns `triggerAction`.
+- Table geometry honours the outer border/padding: `tableColumnWidths` uses the content box
+  and the required height uses the real header (`max(headerHeight, 2×cellPaddingY +
+  1.5×fontSize)`); Python `validate` shares the same formulas.
+- `project css` stores project-level CSS in `customCss`; export HTML, `render`,
+  `export png` and the preview iframe inject `<style id="project-custom-css">`, while the
+  design canvas deliberately does not.
+- Batch `add/upsert/set` accept `name`/`hidden`; `add/upsert` accept `below`/`rightOf` +
+  `gap` to place a widget relative to an existing one.
 - `html` widgets: `props.scope=true` prefixes every `<style>` selector with the widget's
   `data-html-scope`; `widget add/upsert html --auto-height` measures the real content in
   headless Chrome and writes the height back.

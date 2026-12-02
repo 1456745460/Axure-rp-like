@@ -80,6 +80,9 @@ $CLI --json project theme --set primary=#2563eb --set radius=10 --set buttonRadi
 # 组件级默认样式：按钮圆角/字重不用每个控件再写一遍
 $CLI --json project styles --for button --style borderRadius=8 --style fontWeight=500
 
+# 项目级 CSS：表头字重、focus 环等压不住的默认样式，一次写进导出
+$CLI --json project css --set '.export-table th{font-weight:600}'
+
 # 母版页：导航一次带图标 + 跳转（值可以是页面名称），返回值 navItems 不用手抄 id
 $CLI --json scaffold admin --name 项目集 --nav 项目集,服务器,JDK \
   --nav-goto "项目集=page_a,服务器=page_b" --nav-icon --breadcrumb 项目集 --user 王冰冰
@@ -94,15 +97,19 @@ $CLI --json scaffold table --x 256 --y 416 --title 项目列表 --variant plain 
 # 一条 batch 写多页：每条 op 自带 page（id 或名称）
 $CLI --json widget batch --file ops.json --quiet
 
-$CLI --json validate --overlap --render      # 无头浏览器实测溢出
+# 弹层：遮罩 + 面板 + 文案 + 按钮默认隐藏，返回多目标 toggle 给触发按钮
+$CLI --json scaffold modal --title "删除项目" --text "删除后不可恢复。"
+
+$CLI --json validate --overlap --render      # 无头浏览器实测溢出（表格会指到行列）
 $CLI --json render --page 项目集 -o shot.png --scale 2   # 单页快照，约 1 秒
+$CLI --json render --pages 项目集,服务器 -o shots/ --scale 2  # 多页一次出图
 $CLI --json export html app.html --landing page_a --overwrite
 $CLI --json export png app.zip --overwrite
 $CLI --json export png preview.zip --only page_a --overwrite  # 迭代只重截一页
 $CLI --json project diff old.json app.json  # 两版原型的控件级差异
 ```
 
-能力面：`scaffold admin/stats/table/form/state/field`（母版导航、图标、面包屑、指标副文本、跨列表单、表格行操作与 `--variant`、空/加载/错误状态）、`layout`、`project theme`（design tokens + 组件级 `buttonRadius/controlRadius/buttonHeight/controlHeight` → `:root{--fb-*}`）、`project styles`（`defaultStyles` 按类型预置样式）、`project sync-chrome --prefix/--id`（自定义侧栏也能母版同步）、`project outline` / `project diff`、`validate`（severity 分级 + 单元格折行 + 悬空 action + `--render` 浏览器探针 + `--allow-layer/--ignore-widget/--fail-on`）、`widget batch --prune --quiet`（每条 op 可带 `page`）、`widget list --brief`、`widget add text|html --auto-height`、`page replace`、`export html --landing`、`export png --only`、`render`（单页 PNG）、`serve --detach`。表格 `cell.link` 与 `rowActions` 导出后可点；`table.variant` 可主题化；`button/input/select/tag` 支持 `props.icon`；`html` 控件支持 `props.scope` 样式隔离；`goto:` 接受页面名称。
+能力面：`scaffold admin/stats/table/form/state/field/modal`（弹层一键生成，默认隐藏 + 多目标 toggle）（母版导航、图标、面包屑、指标副文本、跨列表单、表格行操作与 `--variant`、空/加载/错误状态）、`layout`、`project theme`（design tokens + 组件级 `buttonRadius/controlRadius/buttonHeight/controlHeight` → `:root{--fb-*}`）、`project styles`（`defaultStyles` 按类型预置样式）、`project css`（项目级 CSS，导出/预览/PNG 生效）、`project sync-chrome --prefix/--id`（自定义侧栏也能母版同步）、`project outline` / `project diff`、`validate`（severity 分级 + 单元格折行 + 悬空 action + `--render` 浏览器探针 + `--allow-layer/--ignore-widget/--fail-on`）、`widget batch --prune --quiet`（每条 op 可带 `page`/`name`/`hidden`/`below`/`rightOf`）、`widget list --brief`、`widget add text|html --auto-height`、`page replace`、`export html --landing`、`export png --only`、`render`（单页或多页 PNG）、`serve --detach`。表格列宽与表头按内容盒计算（有边框也不再误报溢出）；`rowActions` 列宽按文案估算；单元格支持 `tag/icon/ellipsis`；`button` 支持纯图标；`toggle` 支持多目标；`--hidden` 让弹层初始隐藏；`goto:` 接受页面名称。表格 `cell.link` 与 `rowActions` 导出后可点；`table.variant` 可主题化；`button/input/select/tag` 支持 `props.icon`；`html` 控件支持 `props.scope` 样式隔离；`goto:` 接受页面名称。
 
 需要本机 Node。详见 `agent-harness/SPEC.md`、端到端示例 `agent-harness/examples/build-admin.py` 与 `skills/cli-anything-prototype-design/SKILL.md`。
 
