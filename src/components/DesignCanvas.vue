@@ -19,14 +19,14 @@
         v-for="w in sortedWidgets"
         :key="w.id"
         class="widget"
-        :class="{ selected: selectedIds.includes(w.id) }"
+        :class="{ selected: selectedIds.includes(w.id), 'connector-widget': w.type === 'connector' }"
         :style="widgetBoxStyle(w)"
         @mousedown.stop="onWidgetMouseDown($event, w)"
         @dblclick.stop="startEditing(w)"
       >
         <EditableTable v-if="w.type === 'table'" :widget="w" @select="store.selectWidget(w.id)" @move="onWidgetMouseDown($event, w)" />
-        <div v-else class="widget-content"><WidgetView :widget="w" /></div>
-        <template v-if="w.id === store.selectedWidgetId && selectedIds.length === 1">
+        <div v-else class="widget-content"><WidgetView :widget="w" :geometry="connectorRoutes.get(w.id)" /></div>
+        <template v-if="w.id === store.selectedWidgetId && selectedIds.length === 1 && w.type !== 'connector'">
           <template v-if="w.type === 'arrow'">
             <button v-for="endpoint in ['start', 'end']" :key="endpoint" type="button"
               class="arrow-handle" :class="'arrow-' + endpoint" :style="arrowHandleStyle(w, endpoint)"
@@ -73,6 +73,7 @@ import EditableTable from './EditableTable.vue'
 import { snapPosition, editableFields, parseField, isTextInput, shouldIgnoreCanvasClipboard, shouldCommitInlineEditorOnFocusOut, widgetBounds, widgetsInRect } from '@/utils/editor'
 import { themeStyleObject } from '@/utils/exportHtml'
 import { useProjectStore } from '@/stores/project'
+import { connectorGeometry } from '@/utils/connector'
 import { arrowGeometry, arrowStrokeWidthAfterDrag, moveArrowEndpoint } from '@/utils/arrow'
 
 const store = useProjectStore()
@@ -94,7 +95,7 @@ const editorPosition = computed(() => ({
 watch(() => store.currentPageId, () => { cancelEditing(); onMouseUp(); lastPointer = null })
 
 function startEditing(widget) {
-  if (['table', 'arrow', 'icon'].includes(widget.type)) return
+  if (['table', 'arrow', 'icon', 'connector'].includes(widget.type)) return
   onMouseUp()
   if (editingId.value) finishEditing()
   store.selectWidget(widget.id)
@@ -177,12 +178,19 @@ const stageStyle = computed(() => {
   }
 })
 
+const connectorRoutes = computed(() => {
+  const widgets = new Map(sortedWidgets.value.map(widget => [widget.id, widget]))
+  return new Map(sortedWidgets.value.filter(widget => widget.type === 'connector')
+    .map(widget => [widget.id, connectorGeometry(widget, widgets)]))
+})
+
 function widgetBoxStyle(w) {
+  const box = connectorRoutes.value.get(w.id) || w
   return {
-    left: `${w.x}px`,
-    top: `${w.y}px`,
-    width: `${w.width}px`,
-    height: `${w.height}px`,
+    left: `${box.x}px`,
+    top: `${box.y}px`,
+    width: `${box.width}px`,
+    height: `${box.height}px`,
     zIndex: w.zIndex || 1
   }
 }
@@ -285,6 +293,7 @@ function onWidgetMouseDown(e, w) {
     return
   }
   if (!selectedIds.value.includes(w.id)) store.selectWidget(w.id)
+  if (w.type === 'connector') return
   const originals = store.selectedWidgets.map(widget => ({ id: widget.id, x: widget.x, y: widget.y }))
   const bounds = widgetBounds(store.selectedWidgets)
   store.beginTransaction()
@@ -559,6 +568,7 @@ onBeforeUnmount(() => {
   border-radius: 1px;
   z-index: 2;
 }
+.connector-widget { pointer-events:none; }
 .arrow-handle { position:absolute; width:12px; height:12px; transform:translate(-50%, -50%); padding:0; border:2px solid #409eff; border-radius:50%; background:#fff; cursor:crosshair; z-index:3; }
 .arrow-handle:hover { background:#ecf5ff; }
 .arrow-width { width:10px; height:10px; border-color:#e6a23c; border-radius:2px; transform:translate(-50%, -50%) rotate(45deg); cursor:ns-resize; }

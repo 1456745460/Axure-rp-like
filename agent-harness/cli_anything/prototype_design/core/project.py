@@ -416,9 +416,8 @@ def duplicate_page(
     原型里重复的侧栏/顶栏不必再逐页重建；控件级动作里指向原页控件的 toggle
     目标会同时重映射到副本，避免副本上的按钮去开关原页的控件。
     """
-    source = find_page(project, page_id)
-    if not source:
-        raise DocumentError(f"页面不存在：{page_id}")
+    source = _require_page(project, page_id)
+    page_id = source["id"]
     clone = json.loads(json.dumps(source))
     clone["id"] = new_id("page")
     clone["name"] = (name or "").strip() or f"{source['name']} 副本"
@@ -433,6 +432,7 @@ def duplicate_page(
     clone["widgets"] = widgets
     for widget in widgets:
         _remap_toggle_targets(widget.get("action"), id_map)
+        remap_connector_endpoints(widget, id_map)
     project["pages"].append(clone)
     node = _page_node(clone)
     source_node = find_page_node(project["tree"], page_id)
@@ -453,9 +453,8 @@ def duplicate_page(
 
 
 def delete_page(project: dict[str, Any], page_id: str, *, allow_empty: bool = False) -> dict[str, Any]:
-    page = find_page(project, page_id)
-    if not page:
-        raise DocumentError(f"页面不存在：{page_id}")
+    page = _require_page(project, page_id)
+    page_id = page["id"]
     remaining = [item for item in project["pages"] if item["id"] != page_id]
     if not remaining and not allow_empty:
         raise DocumentError(
@@ -508,7 +507,7 @@ def rename_page(project: dict[str, Any], page_id: str, name: str) -> dict[str, A
     if not label:
         raise DocumentError("页面名称不能为空")
     page["name"] = label
-    node = find_page_node(project["tree"], page_id)
+    node = find_page_node(project["tree"], page["id"])
     if node:
         node["label"] = label
     return _page_summary(project, page)
@@ -646,6 +645,7 @@ def sync_chrome(
             # 导航 goto 必须保持原样：侧栏的「首页」指向母版页，复制到其它页后仍应指向母版；
             # 改成目标页自身会让每页的首页链接都失效。只有副本内部的 toggle 需要重映射。
             _remap_toggle_targets(action, id_map)
+            remap_connector_endpoints(clone, id_map)
         kept: list[dict[str, Any]] = []
         slot: int | None = None
         removed = 0
@@ -748,6 +748,27 @@ def _chrome_id(widget_id: str, prefixes: Sequence[str] | None = None, ids: Seque
     return new_id("nav")
 
 
+def remap_connector_endpoints(widget: dict[str, Any], id_map: dict[str, str]) -> None:
+    """Re-point connector endpoints when their target widgets are cloned together."""
+    if widget.get("type") != "connector" or not isinstance(props := widget.get("props"), dict):
+        return
+    for key in ("start", "end"):
+        endpoint = props.get(key)
+        if isinstance(endpoint, dict) and isinstance(target := endpoint.get("widgetId"), str) and target in id_map:
+            endpoint["widgetId"] = id_map[target]
+
+
+def translate_connector_points(widget: dict[str, Any], dx: float, dy: float) -> None:
+    if widget.get("type") != "connector" or not isinstance(props := widget.get("props"), dict):
+        return
+    bends = props.get("points")
+    vertices = [props.get("start"), props.get("end"), *(bends if isinstance(bends, list) else [])]
+    for point in vertices:
+        if isinstance(point, dict) and "widgetId" not in point and all(type(point.get(axis)) in (int, float) for axis in ("x", "y")):
+            point["x"] += dx
+            point["y"] += dy
+
+
 def _remap_toggle_targets(action: Any, id_map: dict[str, str]) -> None:
     """Re-point toggle targets after a duplicate/sync; keeps every target, not just the first."""
     if not isinstance(action, dict) or action.get("type") != "toggle":
@@ -836,10 +857,9 @@ def _insert_node(project: dict[str, Any], node: dict[str, Any], parent_id: str |
 
 
 def _require_page(project: dict[str, Any], page_id: str) -> dict[str, Any]:
-    page = find_page(project, page_id)
-    if not page:
-        raise DocumentError(f"页面不存在：{page_id}")
-    return page
+    if not page_id:
+        raise DocumentError("需要一个页面 id 或页面名称")
+    return require_page(project, page_id)
 
 
 def _require_node(project: dict[str, Any], node_id: str) -> dict[str, Any]:
@@ -856,9 +876,7 @@ def _require_node(project: dict[str, Any], node_id: str) -> dict[str, Any]:
 
 def page_detail(project: dict[str, Any], page_id: str) -> dict[str, Any]:
     """Full page including its widgets, for callers that need to edit in place."""
-    page = find_page(project, page_id)
-    if not page:
-        raise DocumentError(f"页面不存在：{page_id}")
+    page = _require_page(project, page_id)
     return {
         "id": page["id"],
         "name": page["name"],

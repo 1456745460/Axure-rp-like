@@ -89,10 +89,11 @@ def apply_batch(
 
 
 def _success(index: int, kind: str, op: dict[str, Any], result: Any, quiet: bool) -> dict[str, Any]:
-    if not quiet:
-        return {"index": index, "op": kind, "ok": True, "widget": result}
     widget_id = result.get("id") if isinstance(result, dict) else None
-    return {"index": index, "op": kind, "id": op.get("id") or widget_id, "ok": True}
+    entry: dict[str, Any] = {"index": index, "op": kind, "id": op.get("id") or widget_id, "ok": True}
+    if not quiet:
+        entry["widget"] = result
+    return entry
 
 
 def _op_ref(index: int, kind: str, op: dict[str, Any]) -> str:
@@ -126,6 +127,7 @@ def _apply_one(project, op, kind, defaults_for, page_id, warnings) -> dict[str, 
         defaults = defaults_for(str(widget_type))
         action = parse_action(op.get("action")) if op.get("action") not in (None, "") else None
         auto_height = bool(op.get("autoHeight", op.get("auto_height")))
+        grow_page = bool(op.get("growPage", op.get("grow_page")))
         anchored = _apply_anchor(project, op, page_id) if kind in {"add", "upsert"} else op
         if kind == "add":
             return add_widget(
@@ -145,6 +147,7 @@ def _apply_one(project, op, kind, defaults_for, page_id, warnings) -> dict[str, 
                 hidden=op.get("hidden") if "hidden" in op else None,
                 warnings=warnings,
                 auto_height=auto_height,
+                grow_page=grow_page,
             )
         widget_id = op.get("id")
         if not widget_id:
@@ -166,6 +169,7 @@ def _apply_one(project, op, kind, defaults_for, page_id, warnings) -> dict[str, 
             hidden=op.get("hidden") if "hidden" in op else None,
             warnings=warnings,
             auto_height=auto_height,
+            grow_page=grow_page,
         )
     if kind == "set":
         _require(op, "id", kind)

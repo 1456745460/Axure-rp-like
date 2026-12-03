@@ -21,6 +21,13 @@ description: Drive the Axure-like prototype editor from the terminal. Use when a
 
 不要用它：改编辑器自己的 SQLite（`data/prototype.db` / Mac 应用库）、操作 GUI、或把它当 HTML 渲染器（渲染只有 `src/utils/exportHtml.js` 一份）。
 
+## 组件优先，HTML 仅作局部兜底
+
+1. 开始绘制前运行 `widget types --with-defaults`，按页面区块匹配原生组件。流程图优先用 `card` + `text` / `tag` 做节点，`arrow` / `connector` 做连线，`table` 做规则表，`button` + `action` 做跳转。
+2. 先使用组件属性、样式、主题、脚手架和 `widget batch` 组合出所需结构。正文、标题、表格、按钮等常规内容须保持为可单独编辑和校验的原生组件。控件数量、编写速度、布局需要细调均不构成使用 HTML 的理由。
+3. 确认现有组件及组合无法实现某项具体结构或行为后，才可用 `html` 承载最小必要片段。不要用大块 `html` 承载整页、整张流程图、整组流程节点或数据表。导出离线 HTML 不受此约束，限制的是项目中的 `type: "html"` 控件。
+4. 交付前用 `project outline` 或 `widget list` 核对控件类型。若有 `html` 兜底，在交付说明中逐项标明页面、控件 ID、原生组件无法满足的具体原因，再运行 `validate --overlap --render`。
+
 ## 安装与入口
 
 ```bash
@@ -56,7 +63,7 @@ python3 -m cli_anything.prototype_design --version
 
 **id 规则**
 
-- `page *` 吃 **page id**；`tree *` 吃 **node id**；`widget *` 吃 **widget id**。这些 id 前缀不同但都很长，不可互换，传错会报错并提示。
+- 页面引用接受 **page id** 或 **唯一页名**，优先匹配 ID，重名时按提示改用候选 ID。`tree *` 的节点引用仍使用 **node id**，`widget *` 的控件引用使用 **widget id**。
 - widget id 可以是任意稳定字符串（`--id save_btn`、`upsert` 的 id）；自动化脚本必须给稳定 id，重跑才幂等。
 - 所有 `widget` / `scaffold stats|table|form` 默认操作**当前页**，加 `--page PAGE_ID` 指定其它页。`scaffold admin` 会新建一页并切过去。
 
@@ -166,9 +173,9 @@ $CLI --json --project app.json export png app.zip --overwrite
 | `widget types [--with-defaults]` | 34 种控件；每个带 `box` 盒模型；`--with-defaults` 再加 `defaultProps/defaultSize/defaultStyle` |
 | `widget icons [--search T]` | 293 个 Element Plus 图标名，`--search` 不区分大小写 |
 | `widget styles` | style 契约：`blocked` / `unitless` / 数字补 px 规则 |
-| `widget add TYPE [--x X] [--y Y] [--width W] [--height H] [--id ID] [--name NAME] [--centered] [--hidden\|--shown] [--set k=v] [--style k=v] [--action SPEC] [--auto-height]` | 放置控件；默认尺寸来自组件库，位置自动夹进画布。`--auto-height` 支持 `text`（盒模型估算）与 `html`（无头浏览器实测内容高度）。`--name` 让图层列表可读 |
+| `widget add TYPE [--x X] [--y Y] [--width W] [--height H] [--id ID] [--name NAME] [--centered] [--hidden\|--shown] [--set k=v] [--style k=v] [--action SPEC] [--auto-height] [--grow-page]` | 放置控件；默认尺寸来自组件库，位置自动夹进画布。`--auto-height` 支持 `text`（盒模型估算）与 `html`（无头浏览器实测内容高度）；**控件比画布高/宽时该轴保留请求坐标**（越界交给 `validate`）。`--grow-page` 改为把页面撑到控件右下角，返回 `pageGrown:{width,height}`。`--name` 让图层列表可读 |
 | `widget set ID [--name] [--set k=v] [--style k=v] [--action SPEC\|none] [--hidden\|--shown]` | 浅合并 props/style；`--action none` 清除动作 |
-| `widget upsert TYPE ID [--x X] [--y Y] [--width] [--height] [--name] [--hidden\|--shown] [--set] [--style] [--action] [--replace] [--auto-height]` | 按稳定 id 幂等；**不传 `--x/--y` 保留旧坐标**；`--replace` 先重置为组件默认（含 `defaultStyles`）再写入 |
+| `widget upsert TYPE ID [--x X] [--y Y] [--width] [--height] [--name] [--hidden\|--shown] [--set] [--style] [--action] [--replace] [--auto-height] [--grow-page]` | 按稳定 id 幂等；**不传 `--x/--y` 保留旧坐标**；`--replace` 先重置为组件默认（含 `defaultStyles`）再写入；超长控件与 `--grow-page` 规则同 `add` |
 | `widget clear ID [--props] [--style] [--action]` | 清空补丁；默认清 props+style |
 | `widget order ID (--front\|--back\|--forward\|--backward\|--z N)` | 显式层级；返回 `widget` 与完整 `stack` |
 | `widget move ID --x X --y Y` | 移动并夹进画布 |
@@ -202,17 +209,18 @@ $CLI --json --project app.json export png app.zip --overwrite
 
 ### validate
 
-校验整个项目（没有 `--page` 参数）。
+校验整个项目；`--page` 只校验指定页（其它页不报 issue，也不跑探针）。
 
 ```bash
 $CLI --json --project app.json validate --overlap                     # 基础检查 + 内容重叠
 $CLI --json --project app.json validate --overlap --render             # 再用无头浏览器探查真实溢出
+$CLI --json --project app.json validate --overlap --render --page 项目集 --concurrency 4   # 只探指定页，4 路并发
 $CLI --json --project app.json validate --overlap --allow-layer        # 允许“交互控件叠在卡片/表格上”的刻意层级
 $CLI --json --project app.json validate --overlap --ignore-widget w_1  # 跳过指定控件的重叠检查（可重复）
 $CLI --json --project app.json validate --fail-on warning              # warning 也视为失败（退出码 1）
 ```
 
-返回 `{ok, issueCount, errorCount, warningCount, issues, ignoredOverlaps?, render?}`；每条 `issues[]` 带 `severity`（`error` / `warning`），`ok = errorCount == 0`。`issues[]` 含 `page/pageId/code/severity/widgetId/widgetType/widgetName/message`。
+返回 `{ok, issueCount, errorCount, warningCount, issues, ignoredOverlaps?, render?}`；每条 `issues[]` 带 `severity`（`error` / `warning`），`ok = errorCount == 0`。`issues[]` 含 `page/pageId/code/severity/widgetId/widgetType/widgetName/message`。`render` 含 `{ok, overflowCount, method, warning?, overflows, pages, concurrency, failures}`；单页探针超时/失败只进 `failures`（`{pageId, pageName, error}`），不改变其它页结果。
 
 | code | severity | 含义 |
 |---|---|---|
@@ -230,7 +238,7 @@ $CLI --json --project app.json validate --fail-on warning              # warning
 - `--allow-layer`：zIndex 相差 ≥1，且交互控件（`button/link/input/select/tag`）叠在 `table/card/container/html` 上时豁免，计入 `ignoredOverlaps`。
 - **装饰图标不算重叠**：`icon` 控件（≤ 48×48）完全落在另一个控件包围盒内时自动豁免（计 `ignoredOverlaps`）；其它刻意叠放用 `props.ignoreOverlap=true`。
 - `--ignore-widget ID`：被列出的控件不参与重叠检查（其它检查照常）。
-- `--render`：**逐页**用 `buildExportHtml(project, {probe:true, bare:true})` 生成页面，无头 Chrome 执行探针，把每个 `[data-widget-id]` 的真实 `scrollHeight/clientHeight` 差异写回 DOM；能抓到 `html` 容器内容溢出和单元格折行，这是静态估算看不到的。表格会进一步指出**最宽的单元格在第几行第几列、超宽多少**；`ellipsis` 单元格主动跳过（裁切是预期行为）。需要本机 Chrome/Chromium/Edge，`--browser PATH` 可指定；2px 内的取整误差按静态检查同款容差忽略。
+- `--render`：**逐页**用 `buildExportHtml(project, {probe:true, bare:true})` 生成页面，无头 Chrome 执行探针，把每个 `[data-widget-id]` 的真实 `scrollHeight/clientHeight` 差异写回 DOM；能抓到 `html` 容器内容溢出和单元格折行，这是静态估算看不到的。**`--page` 只探指定页**（可重复/逗号），页与页默认 **2 路并发**（`--concurrency N` 可调），`--timeout` 是**每页**超时；单页超时/失败记录在 `render.failures` 并继续其它页。表格会进一步指出**最宽的单元格在第几行第几列、超宽多少**；`ellipsis` 单元格主动跳过（裁切是预期行为）。需要本机 Chrome/Chromium/Edge，`--browser PATH` 可指定；2px 内的取整误差按静态检查同款容差忽略。
 - `--fail-on error|warning`：**显式传入**才改退出码（`error` 只让 error 退出 1，`warning` 让 warning 也退出 1）；不传时像旧版一样总是退出 0，是否交付看返回的 `ok` / `errorCount`（脚本里建议判断 `ok`）。
 - 重叠检测已按包围盒分桶，500 控件不再做 12 万次两两比较。
 - `text_overflow` / `table_row_overflow` 是估算：默认盒模型是 4px 上下内边距 + 1.5 行高，控件自己写了 `--style padding=0 --style lineHeight=1.2` 时估算会跟着变（这就是紧凑标签不再误报的原因）；自定义字体/字距仍可能偏保守，按提示放大盒子即可。
@@ -339,7 +347,7 @@ $CLI --json project css --clear
 - `DocumentError`（业务错误）：stderr 输出 `{"ok": false, "error": "..."}`，退出码 **1**。
 - Click 用法错误（未知选项、`--mode` 取值非法等）：stderr 是 `Error: ...` 文本，退出码 **2**——**不是** JSON。
 - `--style` 有被忽略或未知的键时，结果里带 `warnings: ["style.width 由画布接管…"]`，命令仍成功。
-- `widget batch --continue-on-error` 时顶层仍是 `ok: true`，**必须看 `failed`**（`applied`/`failed`/`results[]`；失败项带 `id` 与 `error`）。
+- `widget batch --continue-on-error` 时顶层仍是 `ok: true`，**必须看 `failed`**（`applied`/`failed`/`results[]`；失败项带 `id` 与 `error`）。成功的 `results[]` 也始终带 `id`（`--quiet` 只去掉 `widget` 载荷）。
 - 批量失败消息统一是 `ops[3]（upsert tbl_x）失败：…`：带序号、op、控件 id 与原因；参数类型错（例如 `height` 传了字符串）也不会漏 Python 栈。
 - `validate` 的 `ok` 只由 `errorCount` 决定；warning（空文案、≤2px 文本溢出、重叠）不阻断交付。`--fail-on warning` 可让 warning 也退出 1。
 - `--render` / `--only` / `--prune` 等新选项不改旧结果字段；新增字段（`severity/errorCount/warningCount/pruned/clamped/final/navItems`）都是追加。
@@ -349,6 +357,7 @@ $CLI --json project css --clear
 
 - 画布默认 1440×900；`page resize` 最小 320×240。
 - `add`/`move`/`resize` 会把控件夹进画布（不会报错）；`--centered` 让 `--x/--y` 成为中心点。
+- **超长控件不再被夹到左上角**：控件比画布高/宽时（例如 `html --auto-height` 实测 1500 高、页面 900），该轴保留请求坐标，越界交给 `validate` 报 `out_of_bounds`；需要画布跟着长时加 `--grow-page`（batch：`growPage: true`），页面撑到 `x+width` / `y+height` 并在结果里返回 `pageGrown`。
 - 常用栅格：侧栏 224、顶栏 72、内容区从 `x=224/256, y=72` 开始，块间距 24–32。
 - **文本盒模型**：`.w-text` 有 4px 上下内边距 + 1.5 行高，所以单行需要 `fontSize × 1.5 + 8` px（13px → ≈28px）。多行再乘行数。`widget types` 的 `box` 字段是同一份常量；`validate` 的 `text_overflow` 用它估算。**控件自己写了 `--style padding` / `--style lineHeight` 时，估算按该控件的真实盒模型算**（`padding:0; lineHeight:1.2` 的 12px 标签只需 ≈14px），紧凑排版不再误报。`props.verticalAlign`（`top/middle/bottom`）控制盒内对齐。
 - **表格高度与宽度**：列宽按 `width - 左右边框/内边距` 计算（border-box），给 table 加 `--style border` 不会再触发 `render_overflow`。表头真实高度 = `max(headerHeight, 2 × cellPaddingY + 1.5 × fontSize)`，`autoHeight`（默认开）用它撑容器，容器高度再加边框/内边距；关掉后高度不足会裁掉末行（`table_clipped`）。`headerHeight=34 + cellPadding=12` 会自动抬到 44，不用手算。单元格折行按 `cellPadding`（默认 8）扣掉左右内边距后再估算。
@@ -385,7 +394,8 @@ $CLI --json project css --clear
 | `image` | `src`（data URL 或 http） | 截图、图表、logo 占位 |
 | `avatar` | `text` | 用户/成员/服务标识 |
 | `divider` | — | 分组分隔线（顶栏、品牌区） |
-| `arrow` | `startX startY endX endY strokeWidth` | 流程/依赖关系示意 |
+| `connector` | `start end points label strokeWidth` | 折线、分支标签及同页节点锚点 |
+| `arrow` | `startX startY endX endY strokeWidth` | 独立直箭头 |
 | `input` / `textarea` | `value`、`placeholder`、`state`（`default/error/success/disabled/readonly`）、`help`、`error`、`disabled`、`readonly`；`input` 另支持 `icon`（左侧前缀）与 `suffixIcon`（右侧） | 表单单行/多行文本；`state` 表达校验失败、只读、禁用；搜索框 = `input` + `icon=Search` |
 | `number` | `value`、`min`、`max` | 端口、副本数、配额 |
 | `slider` | `value`、`min`、`max` | 阈值、资源配额 |
@@ -445,9 +455,21 @@ $CLI --json project css --clear
 - `columnWidths` 默认按**权重**归一化；`columnWidthMode: "px"` 时保留像素，余量补最后一列。
 - 组件的标题/文案只在**缺省**时用占位值：`--set title=''` 或 `content=''` 明确表示不渲染，`alert`/`tag` 同规则。
 
+### 流程图折线连接器
+
+先创建节点并为其设置稳定 ID，再在同一页创建连接器。`start` / `end` 可用 `{x,y}` 页面坐标，也可用 `{widgetId,side,offset?,gap?}` 绑定节点。`side` 为 `top/right/bottom/left`，`offset` 为沿边比例（默认 `0.5`），`gap` 为边缘向外间距（默认 `0`）。`points` 是按顺序排列的页面坐标转折点。移动或缩放节点时，连接端跟随，手工转折点保持原坐标。`label` 是选填分支文案。
+
+```bash
+$CLI --json --project app.json widget add connector --page 全流程总览 --id review_return \
+  --set 'start={"widgetId":"review","side":"right"}' \
+  --set 'end={"widgetId":"submit","side":"right"}' \
+  --set 'points=[{"x":1260,"y":540},{"x":1260,"y":310}]' \
+  --set 'label=修改后重提' --style color=#8C4712
+```
+
 ### HTML 容器（兜底控件）
 
-现有控件摆不出来的结构，用 `html` 控件手写 HTML：画布、预览、导出 HTML 三处渲染同一份内容（导出走 `buildExportHtml`，不是另写一套）。
+HTML 兜底只承载当前组件库无法表达的局部静态片段。画布、预览、导出 HTML 三处渲染同一份内容。
 
 ```bash
 $CLI --json --project app.json widget add html --id timeline --x 256 --y 184 \
@@ -522,8 +544,8 @@ op 按顺序执行，**整批只读写项目一次**。每条 op 可以用 `page
 
 | op | 必需字段 | 可选字段 |
 |---|---|---|
-| `add` | `type` | `id`、`name`、`page`、`x`、`y`、`width`、`height`、`centered`、`hidden`、`props`、`style`、`action`、`below`/`rightOf`+`gap` |
-| `upsert` | `type`、`id` | `name`、`page`、`x`、`y`（不传则**保留旧坐标**）、`width`、`height`、`hidden`、`props`、`style`、`action`、`replace`、`autoHeight`、`below`/`rightOf`+`gap` |
+| `add` | `type` | `id`、`name`、`page`、`x`、`y`、`width`、`height`、`centered`、`hidden`、`props`、`style`、`action`、`growPage`、`below`/`rightOf`+`gap` |
+| `upsert` | `type`、`id` | `name`、`page`、`x`、`y`（不传则**保留旧坐标**）、`width`、`height`、`hidden`、`props`、`style`、`action`、`replace`、`autoHeight`、`growPage`、`below`/`rightOf`+`gap` |
 | `set` | `id` | `page`、`name`、`props`、`style`、`action`、`hidden` |
 | `move` | `id`、`x`、`y` | `page` |
 | `resize` | `id`、`width`、`height` | `page` |
@@ -599,7 +621,7 @@ app.zip
 
 **多页母版（侧栏/顶栏只改一次）**：第一页用 `scaffold admin --nav-goto "项目集=page_a,服务器=page_b" --nav-icon --breadcrumb 项目集 --user 王冰冰` 建好；其余页也用 `scaffold admin` 建空壳（或 `page duplicate` 后 `page clear`），然后 `project sync-chrome --from <母版 PAGE_ID> --to all`，一次性把 `nav_`/`topbar_` 控件复制到所有页。之后改样式只需再跑一次 sync-chrome。
 
-**自定义侧栏也要母版同步**：侧栏是 4 个 `html` 控件（或任意 `custom_` 前缀）时，`project sync-chrome --from PAGE --prefix custom_`；只有几个固定控件就直接点名 `--id side_bg,side_logo,side_nav`。源页一个都匹配不到时会报错并提示用 `--prefix`/`--id`，不会静默复制 0 个。
+**侧栏母版同步**：侧栏由 `card`、`text` 和导航 `button` 等原生控件组成时，可统一使用 `side_` 前缀并运行 `project sync-chrome --from PAGE --prefix side_`。只同步几个固定控件时用 `--id side_bg,side_logo,side_nav`。源页一个都匹配不到时，命令会提示检查前缀或 ID。
 
 **现代数据表（无竖线）**：`scaffold table ... --variant plain`，或 `widget set tbl --set variant=plain --set cellPadding=10`；`zebra` 加斑马纹，`rowDivider=false` 连行线也去掉，`borderColor`/`headerBackground` 微调颜色。`rowActions` 与 `cell.link` 仍然是真的可点——不用为了表格样式退回 `html` 控件。
 

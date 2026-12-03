@@ -6,10 +6,12 @@
   `page list|add|get|rename|switch|duplicate|delete|resize|clear|replace`、`tree list|add-folder|rename|move|delete`。
 * 控件：`widget list|add|find|upsert|set|clear|order|move|resize|remove|batch`；
   `list --brief` 只回几何与动作，`batch --quiet --prune PREFIX[,PREFIX]` 精简结果并清掉本批没写到的旧控件，
-  `add text --auto-height` 按文字自动撑高，`add html --auto-height` 用无头浏览器实测内容高度。
+  `add text --auto-height` 按文字自动撑高，`add html --auto-height` 用无头浏览器实测内容高度；
+  控件比画布高/宽时该轴保留坐标，`add|upsert --grow-page`（batch: growPage）改为把页面撑到控件右下角。
 * 布局：`layout align|distribute|grid|duplicate|stack`。
-* 校验：`validate [--overlap] [--allow-layer] [--ignore-widget ID] [--render] [--fail-on error|warning]`；
-  `--render` 用无头浏览器探针实测溢出，`--fail-on` 命中时先输出报告再退出码 1。
+* 校验：`validate [--overlap] [--allow-layer] [--ignore-widget ID] [--render] [--page PAGE] [--concurrency N] [--fail-on …]`；
+  `--render` 用无头浏览器探针实测溢出（`--page` 只探指定页，默认 2 路并发，`--timeout` 为每页超时；
+  单页失败进 `render.failures`），`--fail-on` 命中时先输出报告再退出码 1。
 * 脚手架：`scaffold admin|stats|table|form|state|field|modal`（admin 支持 nav-goto/nav-icon/breadcrumb/user/version；
   modal 生成默认隐藏的确认弹层并返回多目标 toggle）。
 * 导出：`export html PATH [--landing PAGE_ID]`、`export png PATH.zip [--only PAGE_ID … | --pages a,b]`、
@@ -455,9 +457,8 @@ def recount_issues(report: dict[str, Any]) -> dict[str, Any]:
 
 def replace_page_widgets(project: dict[str, Any], page_id: str, ops: Any) -> dict[str, Any]:
     """清空整页再按 ops 重建；任何一步失败都把页面恢复成快照（整页回滚）。"""
+    page_id = resolve_page_id(project, page_id)
     page = find_page(project, page_id)
-    if page is None:
-        raise DocumentError(f"页面不存在：{page_id}")
     snapshot = copy.deepcopy(page)
     replaced = len(page.get("widgets") or [])
     try:
@@ -871,7 +872,7 @@ def page_get(ctx, page_id: str) -> None:
 
 
 @page.command("replace")
-@click.option("--page", "page_id", required=True, metavar="PAGE_ID", help="要整页重建的页面 id")
+@click.option("--page", "page_id", required=True, metavar="PAGE", help="要整页重建的页面 ID 或唯一名称")
 @click.option("--file", "path", default="-", metavar="PATH|-", help="ops JSON（数组或 {ops:[…]}），- 表示 stdin，也接受 @file")
 @guarded
 def page_replace(ctx, page_id: str, path: str) -> None:
@@ -996,10 +997,18 @@ def widget_list(ctx, page_id: str | None, brief: bool) -> None:
 @click.option("--action", "action", default=None, help="goto:PAGE_ID / toggle:A,B / back / url:https://…")
 @click.option("--name", default=None, help="控件名称（图层列表可读，缺省用组件名）")
 @click.option("--hidden/--shown", "hidden", default=None, help="初始隐藏（style.display=none）；toggle 可再显示")
+@click.option(
+    "--grow-page",
+    "grow_page",
+    is_flag=True,
+    default=False,
+    help="控件超出画布时把页面撑到控件右下角，而不是夹取坐标",
+)
 @click.option("--page", "page_id", default=None)
 @guarded
 def widget_add(
-    ctx, widget_type, x, y, width, height, widget_id, centered, auto_height, sets, styles, action, name, hidden, page_id
+    ctx, widget_type, x, y, width, height, widget_id, centered, auto_height, sets, styles, action, name, hidden,
+    grow_page, page_id
 ) -> None:
     defaults = widget_defaults(widget_type)
     if auto_height and defaults.get("type") not in AUTO_HEIGHT_TYPES:
@@ -1028,6 +1037,7 @@ def widget_add(
             hidden=hidden,
             warnings=warnings,
             auto_height=auto_height,
+            grow_page=grow_page,
         )
     )
     emit(
@@ -1069,11 +1079,18 @@ def widget_find(ctx, text, type_, page_id) -> None:
     default=False,
     help="按内容自动撑高：text 用盒模型估算，html 用无头浏览器实测",
 )
+@click.option(
+    "--grow-page",
+    "grow_page",
+    is_flag=True,
+    default=False,
+    help="控件超出画布时把页面撑到控件右下角，而不是夹取坐标",
+)
 @click.option("--page", "page_id", default=None)
 @guarded
 def widget_upsert(
     ctx, widget_type, widget_id, x, y, width, height, sets, styles, action, name, hidden, replace, auto_height,
-    page_id
+    grow_page, page_id
 ) -> None:
     defaults = widget_defaults(widget_type)
     if auto_height and defaults.get("type") not in AUTO_HEIGHT_TYPES:
@@ -1100,6 +1117,7 @@ def widget_upsert(
             hidden=hidden,
             warnings=warnings,
             auto_height=auto_height,
+            grow_page=grow_page,
         )
     )
     emit(ctx, with_warnings(ok({"widget": result}), warnings), f"已写入 {result['id']}")
@@ -1331,7 +1349,9 @@ def layout_stack(ctx, axis, gap, ids, page_id) -> None:
 @click.option("--ignore-widget", "ignore_widgets", multiple=True, metavar="ID", help="重叠检查跳过该控件，可重复")
 @click.option("--render", is_flag=True, default=False, help="再用无头浏览器探针实测真实溢出（需本机 Chrome/Edge）")
 @click.option("--browser", default=None, help="--render 用的无头浏览器路径，默认自动探测")
-@click.option("--timeout", default=60.0, type=float, help="--render 探针超时（秒）")
+@click.option("--timeout", default=60.0, type=float, help="--render 每页探针超时（秒）")
+@click.option("--page", "pages", multiple=True, metavar="PAGE", help="只校验指定页（id 或名称，可重复或逗号分隔）")
+@click.option("--concurrency", default=2, type=int, show_default=True, help="--render 并发页数")
 @click.option("--fail-on", "fail_on", type=click.Choice(["error", "warning"]), default=None, help="命中即先输出报告再退出码 1")
 @guarded
 def validate_cmd(
@@ -1344,10 +1364,13 @@ def validate_cmd(
     render: bool,
     browser: str | None,
     timeout: float,
+    pages: tuple[str, ...],
+    concurrency: int,
     fail_on: str | None,
 ) -> None:
     """Report geometry, table, copy, action, severity and (with --render) real overflow."""
     project_doc = get_session().require_project()
+    selected_pages = [resolve_page_id(project_doc, value) for value in flatten_ids(pages)]
     report = validate_design(
         project_doc,
         overlap=overlap,
@@ -1356,9 +1379,19 @@ def validate_cmd(
         allow_layer=allow_layer,
         ignore_widgets=list(ignore_widgets),
     )
+    if selected_pages:
+        wanted = set(selected_pages)
+        report["issues"] = [issue for issue in report.get("issues") or [] if issue.get("pageId") in wanted]
+        recount_issues(report)
     overflow_count = 0
     if render:
-        result = validate_render(project_doc, browser=browser, timeout=timeout)
+        result = validate_render(
+            project_doc,
+            browser=browser,
+            timeout=timeout,
+            page_ids=selected_pages or None,
+            concurrency=concurrency,
+        )
         names = {page.get("id"): page.get("name") for page in project_doc.get("pages") or []}
         overflows = []
         for item in result.get("overflows") or []:
@@ -1389,6 +1422,9 @@ def validate_cmd(
             "method": result.get("method"),
             "warning": result.get("warning"),
             "overflows": overflows,
+            "pages": result.get("pages"),
+            "concurrency": result.get("concurrency"),
+            "failures": result.get("failures") or [],
         }
     if report["ok"]:
         summary = "校验通过" if not report["warningCount"] else f"校验通过（{report['warningCount']} 个警告）"
@@ -1398,6 +1434,8 @@ def validate_cmd(
         summary += f"（忽略 {report['ignoredOverlaps']} 条容器包含/刻意分层）"
     if render:
         summary += f"；实测溢出 {overflow_count} 处"
+        if result.get("failures"):
+            summary += f"（{len(result['failures'])} 页探针失败）"
     emit(ctx, ok(report), summary)
     hit = report["errorCount"] > 0 if fail_on == "error" else report["issueCount"] > 0
     if fail_on and hit:

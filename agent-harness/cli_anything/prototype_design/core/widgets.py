@@ -12,6 +12,7 @@ from cli_anything.prototype_design.core.project import (
     default_styles,
     new_id,
     require_page,
+    translate_connector_points,
 )
 from cli_anything.prototype_design.core.style import prepare_style
 from cli_anything.prototype_design.core.validate import estimated_text_height, text_box_metrics
@@ -70,6 +71,7 @@ def add_widget(
     hidden: bool | None = None,
     warnings: list[str] | None = None,
     auto_height: bool = False,
+    grow_page: bool = False,
 ) -> dict[str, Any]:
     page = _page(project, page_id)
     size = defaults.get("defaultSize") or {}
@@ -97,7 +99,9 @@ def add_widget(
         target_height = _auto_height(
             widget_type, merged_props, target_width, merged_style, target_height, warnings
         )
-    left, top, clamped = _clamp_point(page, x, y, target_width, target_height, centered=centered)
+    left, top, clamped, grown = _place_on_page(
+        page, x, y, target_width, target_height, centered=centered, grow_page=grow_page
+    )
     widget = {
         "id": widget_id or new_id("w"),
         "type": widget_type,
@@ -114,7 +118,7 @@ def add_widget(
     if validated:
         widget["action"] = validated
     page.setdefault("widgets", []).append(widget)
-    return _placed(widget, clamped)
+    return _placed(widget, clamped, grown)
 
 
 def set_widget(
@@ -160,11 +164,10 @@ def move_widget(
 ) -> dict[str, Any]:
     page = _page(project, page_id)
     widget = _require_widget(project, widget_id, page["id"])
-    target_x = round(_dimension(x, "x"))
-    target_y = round(_dimension(y, "y"))
-    widget["x"] = max(0, min(target_x, int(page["width"]) - int(widget["width"])))
-    widget["y"] = max(0, min(target_y, int(page["height"]) - int(widget["height"])))
-    return _placed(widget, widget["x"] != target_x or widget["y"] != target_y)
+    left, top, clamped, _ = _place_on_page(page, x, y, int(widget["width"]), int(widget["height"]))
+    translate_connector_points(widget, left - widget["x"], top - widget["y"])
+    widget["x"], widget["y"] = left, top
+    return _placed(widget, clamped)
 
 
 def resize_widget(
@@ -183,13 +186,9 @@ def resize_widget(
     target_height = max(1, round(raw_height))
     widget["width"] = target_width
     widget["height"] = target_height
-    widget["x"] = max(0, min(old_x, int(page["width"]) - int(widget["width"])))
-    widget["y"] = max(0, min(old_y, int(page["height"]) - int(widget["height"])))
-    clamped = (
-        widget["x"] != old_x
-        or widget["y"] != old_y
-        or (target_width, target_height) != (round(raw_width), round(raw_height))
-    )
+    left, top, moved, _ = _place_on_page(page, old_x, old_y, target_width, target_height)
+    widget["x"], widget["y"] = left, top
+    clamped = moved or (target_width, target_height) != (round(raw_width), round(raw_height))
     return _placed(widget, clamped)
 
 
@@ -249,6 +248,7 @@ def upsert_widget(
     hidden: bool | None = None,
     warnings: list[str] | None = None,
     auto_height: bool = False,
+    grow_page: bool = False,
 ) -> dict[str, Any]:
     """Create the widget if the id is new, otherwise update it in place.
 
@@ -257,7 +257,9 @@ def upsert_widget(
     ``replace`` discards props/style the new call did not mention (reset to the
     component defaults first), so an old build's leftovers can be cleared.
     ``x``/``y`` omitted (``None``) keeps the old coordinates, so a style-only
-    re-run never snaps every widget back to the top-left corner.
+    re-run never snaps every widget back to the top-left corner. A widget that
+    outgrows the page keeps its coordinate on that axis unless ``grow_page``
+    grows the canvas instead.
     """
     page = _page(project, page_id)
     existing = next((item for item in page.get("widgets") or [] if item.get("id") == widget_id), None)
@@ -278,6 +280,7 @@ def upsert_widget(
             hidden=hidden,
             warnings=warnings,
             auto_height=auto_height,
+            grow_page=grow_page,
         )
     if name is not None:
         existing["name"] = _widget_name(name, defaults, str(existing.get("type") or defaults["type"]))
@@ -313,9 +316,11 @@ def upsert_widget(
         existing["action"] = validated
     target_x = int(existing["x"]) if x is None else round(_dimension(x, "x"))
     target_y = int(existing["y"]) if y is None else round(_dimension(y, "y"))
-    existing["x"] = max(0, min(target_x, int(page["width"]) - int(existing["width"])))
-    existing["y"] = max(0, min(target_y, int(page["height"]) - int(existing["height"])))
-    return _placed(existing, existing["x"] != target_x or existing["y"] != target_y)
+    left, top, clamped, grown = _place_on_page(
+        page, target_x, target_y, int(existing["width"]), int(existing["height"]), grow_page=grow_page
+    )
+    existing["x"], existing["y"] = left, top
+    return _placed(existing, clamped, grown)
 
 
 def clear_widget(
@@ -398,12 +403,17 @@ def widget_summary(widget: dict[str, Any], brief: bool = False) -> dict[str, Any
     return summary
 
 
-def _placed(widget: dict[str, Any], clamped: bool) -> dict[str, Any]:
+def _placed(
+    widget: dict[str, Any], clamped: bool, grown: dict[str, int] | None = None
+) -> dict[str, Any]:
     """Summary plus the two fields every writer needs: was I clamped, where did I land."""
-    return {**widget_summary(widget), "clamped": bool(clamped), "final": {"x": widget.get("x"), "y": widget.get("y")}}
+    result = {**widget_summary(widget), "clamped": bool(clamped), "final": {"x": widget.get("x"), "y": widget.get("y")}}
+    if grown:
+        result["pageGrown"] = grown
+    return result
 
 
-def _clamp_point(
+def _place_on_page(
     page: dict[str, Any],
     x: float | None,
     y: float | None,
@@ -411,14 +421,39 @@ def _clamp_point(
     height: int,
     *,
     centered: bool = False,
-) -> tuple[int, int, bool]:
+    grow_page: bool = False,
+) -> tuple[int, int, bool, dict[str, int] | None]:
+    """Land a widget on the page, keeping coordinates when the box is bigger than the canvas.
+
+    A box taller/wider than the page used to clamp to 0 on that axis (``min(y, page-h)``
+    goes negative, then ``max(0, …)`` wins), which silently moved a long ``html`` card to
+    the top-left corner after ``--auto-height``. Such a box has no room to slide in:
+    keep the requested coordinate and let ``validate`` report ``out_of_bounds``.
+    ``grow_page`` instead expands the canvas to ``x + width`` / ``y + height``.
+    """
     raw_x = 0.0 if x is None else float(_dimension(x, "x"))
     raw_y = 0.0 if y is None else float(_dimension(y, "y"))
     left = round(raw_x - (width / 2 if centered else 0))
     top = round(raw_y - (height / 2 if centered else 0))
-    final_x = max(0, min(left, int(page["width"]) - width))
-    final_y = max(0, min(top, int(page["height"]) - height))
-    return final_x, final_y, (final_x != left or final_y != top)
+    page_width, page_height = int(page["width"]), int(page["height"])
+    if grow_page:
+        final_x, final_y = max(0, left), max(0, top)
+        grown = None
+        if final_x + width > page_width or final_y + height > page_height:
+            page_width = max(page_width, final_x + width)
+            page_height = max(page_height, final_y + height)
+            page["width"], page["height"] = page_width, page_height
+            grown = {"width": page_width, "height": page_height}
+        return final_x, final_y, (final_x != left or final_y != top), grown
+    if width > page_width:
+        final_x = max(0, left)
+    else:
+        final_x = max(0, min(left, page_width - width))
+    if height > page_height:
+        final_y = max(0, top)
+    else:
+        final_y = max(0, min(top, page_height - height))
+    return final_x, final_y, (final_x != left or final_y != top), None
 
 
 def _dimension(value: Any, field: str) -> float:

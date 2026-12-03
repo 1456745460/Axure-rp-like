@@ -1,14 +1,15 @@
-<template><component :is="renderWidget(widget)" /></template>
+<template><component :is="renderWidget(widget, geometry)" /></template>
 
 <script setup>
 import { defineComponent, h, onMounted, ref, watch } from 'vue'
 import { ElInputNumber, ElSlider, ElRate, ElDatePicker, ElTimePicker, ElPagination, ElBreadcrumb, ElBreadcrumbItem, ElSteps, ElStep } from 'element-plus'
-import { renderArrowSvg, renderFeedbackHtml, fieldHint, fieldStateStyle, parseRowAction, resolveFieldState, INLINE_ICON_STYLE, tableVariant } from '@/utils/exportHtml'
+import { renderArrowSvg, renderConnectorSvg, renderFeedbackHtml, fieldHint, fieldStateStyle, parseRowAction, resolveFieldState, INLINE_ICON_STYLE, tableVariant } from '@/utils/exportHtml'
 import { renderIconSvg } from '@/utils/icons'
 import { styleToObject } from '@/utils/style'
 import { sanitizeHtmlContent } from '@/utils/htmlContent'
+import { connectorGeometry } from '@/utils/connector'
 
-defineProps({ widget: { type: Object, required: true } })
+defineProps({ widget: { type: Object, required: true }, geometry: Object })
 
 // Shadow DOM 隔离：用户写的 <style> 只作用于容器内部，不会改到编辑器面板或别的控件。
 // 导出的场景由 props.scope 生成 data-html-scope 前缀，两边视觉一致。
@@ -98,12 +99,19 @@ function fieldBox(user, field, extra) {
   }
 }
 
-function renderWidget(w) {
+function renderWidget(w, geometry) {
   const user = styleToObject(w.style || {})
   const style = innerStyle(w, user)
   const text = w.props?.text ?? ''
 
   switch (w.type) {
+    case 'connector': {
+      const route = geometry || connectorGeometry(w, new Map())
+      return { render: () => h('div', {
+        style: { width: '100%', height: '100%', color: '#303133', ...user, pointerEvents: 'none' },
+        innerHTML: route ? renderConnectorSvg(route, !!geometry) : ''
+      }) }
+    }
     case 'arrow':
     case 'icon':
       return {

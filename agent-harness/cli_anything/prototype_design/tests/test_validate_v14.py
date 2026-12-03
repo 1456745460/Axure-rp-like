@@ -508,13 +508,16 @@ def test_validate_render_degrades_when_probe_is_missing(monkeypatch):
 
     monkeypatch.setattr(validate_module, "dump_dom", fake_dump)
 
-    report = validate_render(create_project("render"), timeout=5)
+    project = create_project("render")
+    report = validate_render(project, timeout=5)
     assert report == {
         "ok": True,
         "overflowCount": 0,
         "overflows": [],
         "method": "headless-chrome",
         "warning": "探针未返回数据",
+        "pages": [project["pages"][0]["id"]],
+        "concurrency": 1,
     }
     assert captured["options"] == {"probe": True, "bare": True}
     assert captured["engine"] == "/fake/chrome"

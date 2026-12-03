@@ -19,9 +19,11 @@ import re
 import shutil
 import tempfile
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
+from cli_anything.prototype_design.core.project import DocumentError
 from cli_anything.prototype_design.core.style import camel_to_kebab, kebab_to_camel
 from cli_anything.prototype_design.utils.browser import dump_dom, find_browser
 from cli_anything.prototype_design.utils.node_backend import render_html
@@ -47,6 +49,9 @@ TEXT_OVERFLOW_TOLERANCE = 2
 ERROR_CODES = frozenset(
     {
         "out_of_bounds",
+        "connector_out_of_bounds",
+        "invalid_connector",
+        "dangling_connector",
         "duplicate_id",
         "table_clipped",
         "table_overflows_page",
@@ -344,11 +349,15 @@ def validate_design(
         width, height = int(page.get("width") or 0), int(page.get("height") or 0)
         seen: set[str] = set()
         widgets = page.get("widgets") or []
+        page_widgets = {str(item.get("id")): item for item in widgets if item.get("id") is not None}
         for widget in widgets:
             widget_id = widget.get("id")
             if widget_id in seen:
                 report(page, widget, "duplicate_id", f"控件 id 重复：{widget_id}")
             seen.add(widget_id)
+            if widget.get("type") == "connector":
+                _validate_connector(page, widget, page_widgets, width, height, report)
+                continue
             x, y = int(widget.get("x") or 0), int(widget.get("y") or 0)
             w, h = int(widget.get("width") or 0), int(widget.get("height") or 0)
             if x < 0 or y < 0 or x + w > width or y + h > height:
@@ -427,7 +436,9 @@ def validate_design(
 
         if overlap:
             # 隐藏控件（弹层遮罩/面板）不参与重叠：它们平时 display:none，不会互相遮挡。
-            for first, second in _candidate_pairs([item for item in widgets if not _is_hidden(item)]):
+            for first, second in _candidate_pairs(
+                [item for item in widgets if not _is_hidden(item) and item.get("type") != "connector"]
+            ):
                 if not (_is_content(first) and _is_content(second)):
                     continue
                 if first.get("id") in ignored_ids or second.get("id") in ignored_ids:
@@ -472,24 +483,124 @@ def validate_design(
     return result
 
 
+def _finite_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _validate_connector(
+    page: dict[str, Any],
+    widget: dict[str, Any],
+    page_widgets: dict[str, dict[str, Any]],
+    width: int,
+    height: int,
+    report: Any,
+) -> None:
+    props = widget.get("props")
+    errors: list[str] = []
+    absolute_points: list[tuple[str, Any]] = []
+    dangling: list[str] = []
+
+    if not isinstance(props, dict):
+        errors.append("props 必须是对象")
+        props = {}
+    for endpoint_name in ("start", "end"):
+        if endpoint_name not in props:
+            continue
+        endpoint = props[endpoint_name]
+        if not isinstance(endpoint, dict):
+            errors.append(f"{endpoint_name} 必须是坐标或 widget 引用")
+            continue
+        if "widgetId" in endpoint:
+            if not isinstance(endpoint.get("widgetId"), str) or not endpoint.get("widgetId"):
+                errors.append(f"{endpoint_name}.widgetId 必须是非空字符串")
+                continue
+            side = endpoint.get("side")
+            offset = endpoint.get("offset", 0.5)
+            gap = endpoint.get("gap", 0)
+            valid_side = side in ("top", "right", "bottom", "left")
+            valid_offset = _finite_number(offset) and 0 <= offset <= 1
+            valid_gap = _finite_number(gap)
+            if not valid_side:
+                errors.append(f"{endpoint_name}.side 必须是 top/right/bottom/left")
+            if not valid_offset:
+                errors.append(f"{endpoint_name}.offset 必须是 0 到 1 的有限数字")
+            if not valid_gap:
+                errors.append(f"{endpoint_name}.gap 必须是有限数字")
+            target_id = endpoint["widgetId"]
+            target = page_widgets.get(target_id)
+            if target is None or target.get("type") == "connector":
+                dangling.append(target_id)
+            elif valid_side and valid_offset and valid_gap:
+                x, y = _number(target.get("x")), _number(target.get("y"))
+                w, h = _number(target.get("width")), _number(target.get("height"))
+                if side in ("top", "bottom"):
+                    x += w * offset
+                    y += -gap if side == "top" else h + gap
+                else:
+                    x += -gap if side == "left" else w + gap
+                    y += h * offset
+                absolute_points.append((endpoint_name, {"x": x, "y": y}))
+        elif "x" in endpoint or "y" in endpoint:
+            if not _finite_number(endpoint.get("x")) or not _finite_number(endpoint.get("y")):
+                errors.append(f"{endpoint_name}.x/y 必须是有限数字")
+            else:
+                absolute_points.append((endpoint_name, endpoint))
+        else:
+            errors.append(f"{endpoint_name} 必须包含 x/y 或 widgetId/side")
+
+    points = props.get("points", [])
+    if not isinstance(points, list):
+        errors.append("points 必须是数组")
+    else:
+        for index, point in enumerate(points):
+            if not isinstance(point, dict) or not _finite_number(point.get("x")) or not _finite_number(point.get("y")):
+                errors.append(f"points[{index}] 必须包含有限数字 x/y")
+            else:
+                absolute_points.append((f"points[{index}]", point))
+    if "label" in props and not isinstance(props["label"], str):
+        errors.append("label 必须是字符串")
+    if "strokeWidth" in props and (not _finite_number(props["strokeWidth"]) or props["strokeWidth"] <= 0):
+        errors.append("strokeWidth 必须是正的有限数字")
+
+    for error in errors:
+        report(page, widget, "invalid_connector", f"Connector props 无效：{error}")
+    for target_id in dict.fromkeys(dangling):
+        report(page, widget, "dangling_connector", f"Connector 引用的同页目标不存在或为 connector：{target_id}")
+    for label, point in absolute_points:
+        x, y = point["x"], point["y"]
+        if x < 0 or y < 0 or x > width or y > height:
+            report(
+                page,
+                widget,
+                "connector_out_of_bounds",
+                f"Connector 路径点 {label} 超出画布：x={x} y={y}，画布 {width}×{height}",
+            )
+
+
 def validate_render(
     project: dict[str, Any],
     *,
     browser: str | None = None,
     timeout: float = 60.0,
+    page_ids: Sequence[str] | None = None,
+    concurrency: int = 2,
 ) -> dict[str, Any]:
     """Export each page with the overflow probe and read measurements from headless Chrome.
 
     Static checks only approximate text / ``html`` widget heights; the probe
     measures ``scrollHeight`` / ``scrollWidth`` in the real export. Each page is
     rendered on its own (the probe only measures the active page), so a multi-page
-    project is fully checked instead of just its first screen.
+    project is fully checked instead of just its first screen. ``page_ids``
+    narrows the probe to the pages that changed; ``concurrency`` runs that many
+    page renders in parallel (each one its own browser process).
 
-    When the probe returns nothing (old exporter, script disabled) the result is a
-    warning, not an error: ``--render`` must never make a valid document fail.
+    A page whose probe times out or fails is collected in ``failures`` and does
+    not abort the rest of the run. When the probe returns nothing (old exporter,
+    script disabled) the result is a warning, not an error: ``--render`` must
+    never make a valid document fail.
     """
     engine = find_browser(browser)
-    pages = project.get("pages") or []
+    pages = list(project.get("pages") or [])
     if not pages:
         return {
             "ok": True,
@@ -498,9 +609,17 @@ def validate_render(
             "method": "headless-chrome",
             "warning": "项目没有页面",
         }
-    overflows: list[dict[str, Any]] = []
-    probe_seen = False
-    for page in pages:
+    wanted = {str(item) for item in (page_ids or []) if str(item).strip()}
+    if wanted:
+        selected = [page for page in pages if str(page.get("id")) in wanted]
+        missing = sorted(wanted - {str(page.get("id")) for page in selected})
+        if missing:
+            raise DocumentError(f"页面不存在：{'、'.join(missing)}")
+    else:
+        selected = pages
+    workers = max(1, min(int(concurrency or 1), len(selected)))
+
+    def probe(page: dict[str, Any]) -> tuple[list[dict[str, Any]] | None, str | None]:
         single = {
             "name": f"{project.get('name') or '原型'} · {page.get('name') or ''}",
             "tree": [],
@@ -517,9 +636,28 @@ def validate_render(
             html_path = Path(workdir) / "index.html"
             html_path.write_text(html_text, encoding="utf-8")
             dom = dump_dom(engine, str(html_path), timeout)
+        except Exception as exc:  # 单页失败不拖垮整次校验
+            return None, str(exc)
         finally:
             shutil.rmtree(workdir, ignore_errors=True)
-        parsed = parse_render_overflow(dom)
+        return parse_render_overflow(dom), None
+
+    if workers == 1:
+        results = [probe(page) for page in selected]
+    else:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [pool.submit(probe, page) for page in selected]
+            results = [future.result() for future in futures]
+
+    overflows: list[dict[str, Any]] = []
+    failures: list[dict[str, Any]] = []
+    probe_seen = False
+    for page, (parsed, error) in zip(selected, results):
+        if error:
+            failures.append(
+                {"pageId": page["id"], "pageName": page.get("name") or "", "error": error}
+            )
+            continue
         if parsed is None:
             continue
         probe_seen = True
@@ -527,20 +665,35 @@ def validate_render(
             if not entry.get("pageId"):
                 entry["pageId"] = page["id"]
             overflows.append(entry)
+
+    summary = [str(page.get("id")) for page in selected]
     if not probe_seen:
-        return {
+        warning = "探针未返回数据"
+        if failures:
+            warning += f"（{len(failures)} 页失败：{failures[0]['error']}）"
+        result: dict[str, Any] = {
             "ok": True,
             "overflowCount": 0,
             "overflows": [],
             "method": "headless-chrome",
-            "warning": "探针未返回数据",
+            "warning": warning,
+            "pages": summary,
+            "concurrency": workers,
         }
-    return {
+        if failures:
+            result["failures"] = failures
+        return result
+    result = {
         "ok": not overflows,
         "overflowCount": len(overflows),
         "overflows": overflows,
         "method": "headless-chrome",
+        "pages": summary,
+        "concurrency": workers,
     }
+    if failures:
+        result["failures"] = failures
+    return result
 
 
 _OVERFLOW_ATTR = re.compile(

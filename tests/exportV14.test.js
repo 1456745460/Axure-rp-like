@@ -54,6 +54,22 @@ function twoPageProject() {
   }
 }
 
+test('export keeps quoted CSS values inside the style attribute', () => {
+  const style = { fontFamily: 'system-ui, "PingFang SC", sans-serif', color: '#123456' }
+  const html = buildExportHtml(makeProject([
+    widget('text', { text: '标题' }, { style }),
+    widget('input', {}, { style }),
+    widget('table', { columns: ['标题'] }, { style })
+  ]))
+  assert.equal((html.match(/font-family:system-ui, &quot;PingFang SC&quot;, sans-serif;color:#123456/g) || []).length, 3)
+  assert.doesNotMatch(html, /style="[^"]*font-family:system-ui, "PingFang SC"/)
+})
+
+test('arrow SVG is block-level and cannot add a text baseline to its widget', () => {
+  const html = buildExportHtml(makeProject([widget('arrow')]))
+  assert.match(html, /class="w-arrow"[^>]*><svg[^>]*style="display:block"/)
+})
+
 test('select placeholder gets selected when props.value is empty', () => {
   const html = buildExportHtml(makeProject([
     widget('select', { placeholder: '请选择项目类型', options: ['Vite', 'Webpack'] })

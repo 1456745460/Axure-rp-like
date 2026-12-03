@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { uid } from '../utils/id.js'
 import { widgetBounds, tableColumnWidths } from '../utils/editor.js'
 import { HTML_WIDGET_DEFAULT } from '../utils/htmlContent.js'
+import { translateConnectorProps } from '../utils/connector.js'
 
 const clone = (value) => JSON.parse(JSON.stringify(value))
 
@@ -53,6 +54,7 @@ export const COMPONENT_LIBRARY = [
       { type: 'link', label: '链接', icon: 'Link', defaultProps: { text: '链接文字', href: '#' }, defaultSize: { width: 100, height: 28 }, defaultStyle: { fontSize: 14, color: '#409eff' } },
       { type: 'image', label: '图片', icon: 'Picture', defaultProps: { src: '' }, defaultSize: { width: 200, height: 140 }, defaultStyle: {} },
       { type: 'arrow', label: '箭头', icon: 'Right', defaultProps: { startX: 0, startY: 0.5, endX: 1, endY: 0.5, strokeWidth: 3 }, defaultSize: { width: 180, height: 48 }, defaultStyle: { color: '#303133' } },
+      { type: 'connector', label: '折线连接器', icon: 'Share', defaultProps: { points: [], label: '', strokeWidth: 3 }, defaultSize: { width: 180, height: 72 }, defaultStyle: { color: '#303133' } },
       { type: 'icon', label: '图标', icon: 'Star', defaultProps: { icon: 'Picture' }, defaultSize: { width: 40, height: 40 }, defaultStyle: { color: '#409eff' } },
       { type: 'tag', label: '标签', icon: 'PriceTag', defaultProps: { text: '标签' }, defaultSize: { width: 64, height: 28 }, defaultStyle: { fontSize: 12, borderRadius: 4 } },
       { type: 'divider', label: '分割线', icon: 'Minus', defaultProps: {}, defaultSize: { width: 320, height: 16 }, defaultStyle: {} },
@@ -462,6 +464,11 @@ const projectOptions = {
       const layers = [...originals].sort((a, b) => (a.zIndex || 0) - (b.zIndex || 0))
       const copies = originals.map((original, index) => ({ ...clone(original), id: uid('w'),
         x: Math.round(x + original.x - bounds.x), y: Math.round(y + original.y - bounds.y), zIndex: maxZ + layers.indexOf(original) + 1 }))
+      const ids = new Map(originals.map((original, index) => [original.id, copies[index].id]))
+      for (const copy of copies) {
+        if (copy.type !== 'connector') continue
+        Object.assign(copy.props, translateConnectorProps(copy.props, Math.round(x - bounds.x), Math.round(y - bounds.y), ids))
+      }
       page.widgets.push(...copies)
       this.selectWidgets(copies.map(w => w.id))
       return copies
@@ -554,7 +561,9 @@ const projectOptions = {
     },
 
     moveWidget(widgetId, x, y) {
-      this.updateWidget(widgetId, { x, y })
+      const widget = this.currentPage?.widgets.find(item => item.id === widgetId)
+      const props = widget?.type === 'connector' ? translateConnectorProps(widget.props, x - widget.x, y - widget.y) : undefined
+      this.updateWidget(widgetId, { x, y, props })
     },
 
     resizeWidget(widgetId, width, height) {
@@ -599,6 +608,7 @@ const projectOptions = {
         y: w.y + 16,
         zIndex: Math.max(0, ...page.widgets.map(w => w.zIndex || 0)) + 1
       }
+      if (copy.type === 'connector') Object.assign(copy.props, translateConnectorProps(copy.props, 16, 16))
       page.widgets.push(copy)
       this.selectWidget(copy.id)
       return copy

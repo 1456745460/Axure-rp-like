@@ -10,7 +10,9 @@ from __future__ import annotations
 import copy
 from typing import Any, Iterable, Sequence
 
-from cli_anything.prototype_design.core.project import DocumentError, new_id, require_page
+from cli_anything.prototype_design.core.project import (
+    DocumentError, new_id, remap_connector_endpoints, require_page, translate_connector_points,
+)
 
 ALIGN_MODES = ("left", "center", "right", "top", "middle", "bottom")
 
@@ -69,16 +71,23 @@ def duplicate_widgets(
     sources = _widgets(page, widget_ids)
     count = max(1, int(count))
     created: list[str] = []
+    copies_by_step: list[dict[str, dict[str, Any]]] = [{} for _ in range(count)]
     for source in sources:
-        for step in range(1, count + 1):
+        for step, copies in enumerate(copies_by_step, start=1):
             clone = copy.deepcopy(source)
             clone["id"] = new_id("w")
             clone["x"] = round(int(source["x"]) + dx * step)
             clone["y"] = round(int(source["y"]) + dy * step)
             clone["zIndex"] = _next_z(page)
             _clamp(page, clone)
+            translate_connector_points(clone, clone["x"] - source["x"], clone["y"] - source["y"])
             page.setdefault("widgets", []).append(clone)
+            copies[source["id"]] = clone
             created.append(clone["id"])
+    for copies in copies_by_step:
+        id_map = {source_id: clone["id"] for source_id, clone in copies.items()}
+        for clone in copies.values():
+            remap_connector_endpoints(clone, id_map)
     return {"page": page["id"], "source": [widget["id"] for widget in sources], "created": created}
 
 

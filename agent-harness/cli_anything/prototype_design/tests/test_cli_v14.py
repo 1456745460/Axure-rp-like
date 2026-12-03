@@ -509,8 +509,8 @@ def test_validate_render_merges_probe_overflows(tmp_path, monkeypatch):
     page_id = page_ids(target)[0]
     seen: dict = {}
 
-    def fake_render(project, *, browser=None, timeout=60.0):
-        seen.update(browser=browser, timeout=timeout)
+    def fake_render(project, *, browser=None, timeout=60.0, page_ids=None, concurrency=2):
+        seen.update(browser=browser, timeout=timeout, page_ids=page_ids, concurrency=concurrency)
         return {
             "ok": False,
             "overflowCount": 1,
@@ -522,7 +522,7 @@ def test_validate_render_merges_probe_overflows(tmp_path, monkeypatch):
     failed = invoke(
         ["validate", "--project", str(target), "--render", "--timeout", "12.5", "--fail-on", "error"]
     )
-    assert seen == {"browser": None, "timeout": 12.5}
+    assert seen == {"browser": None, "timeout": 12.5, "page_ids": None, "concurrency": 2}
     assert failed.exit_code == 1
     report = payload(failed)
     overflow = [issue for issue in report["issues"] if issue["code"] == "render_overflow"]

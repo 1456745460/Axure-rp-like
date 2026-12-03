@@ -41,7 +41,7 @@
         <el-form-item label="名称">
           <el-input :model-value="widget.name" @update:model-value="(v) => patch({ name: v })" />
         </el-form-item>
-        <div class="row2">
+        <div v-if="widget.type !== 'connector'" class="row2">
           <el-form-item label="X">
             <el-input-number
               :model-value="widget.x"
@@ -57,7 +57,7 @@
             />
           </el-form-item>
         </div>
-        <div class="row2">
+        <div v-if="widget.type !== 'connector'" class="row2">
           <el-form-item label="宽">
             <el-input-number
               :model-value="widget.width"
@@ -76,6 +76,20 @@
           </el-form-item>
         </div>
 
+        <template v-if="widget.type === 'connector'">
+          <el-form-item v-for="field in connectorFields" :key="widget.id + field.key" :label="field.label">
+            <el-input type="textarea" :rows="2" :model-value="connectorFieldText(field.key)"
+              @change="value => changeConnectorField(field.key, value)" />
+          </el-form-item>
+          <p class="control-hint">端点填写页面坐标 {x,y}，或填写 {widgetId,side,offset,gap} 来跟随控件。side 可用 top/right/bottom/left；转折点填写坐标数组。</p>
+          <p v-if="connectorError" class="control-hint" role="alert">{{ connectorError }}</p>
+          <el-form-item label="分支标签">
+            <el-input :model-value="widget.props.label || ''" @change="v => patchProp('label', v)" />
+          </el-form-item>
+          <el-form-item label="线宽">
+            <el-input-number :model-value="widget.props.strokeWidth || 3" :min="1" :max="16" @change="v => patchProp('strokeWidth', v ?? 3)" />
+          </el-form-item>
+        </template>
         <template v-if="widget.type === 'arrow'">
           <el-form-item label="箭头宽度（粗细）">
             <div class="arrow-stroke-control">
@@ -285,6 +299,7 @@ import { computed, ref, watch } from 'vue'
 import { DArrowLeft, DArrowRight } from '@element-plus/icons-vue'
 import { useProjectStore } from '@/stores/project'
 import { HTML_WIDGET_HINT } from '@/utils/htmlContent'
+import { CONNECTOR_SIDES, connectorEndpoint, connectorPropsAtBox, isConnectorPoint } from '@/utils/connector'
 import IconPicker from './IconPicker.vue'
 
 const store = useProjectStore()
@@ -293,6 +308,30 @@ const collapsed = ref(false)
 const extraLabels = { value: '值', min: '最小值', max: '最大值', total: '总条数', pageSize: '每页条数', currentPage: '当前页', active: '当前步骤 / 标签（从 0 开始）' }
 const widget = computed(() => store.selectedWidget)
 const page = computed(() => store.currentPage)
+const connectorFields = [{ key: 'start', label: '起点' }, { key: 'end', label: '终点' }, { key: 'points', label: '转折点' }]
+const connectorError = ref('')
+watch(() => widget.value?.id, () => { connectorError.value = '' })
+
+function connectorFieldText(key) {
+  const box = connectorPropsAtBox(widget.value)
+  return JSON.stringify(widget.value.props[key] ?? box[key] ?? [])
+}
+
+function changeConnectorField(key, input) {
+  try {
+    const value = JSON.parse(input)
+    const targets = new Map(page.value.widgets.map(item => [item.id, item]))
+    if (key === 'points') {
+      if (!Array.isArray(value) || !value.every(isConnectorPoint)) throw new Error('转折点须由有效的页面坐标组成。')
+    } else if (!connectorEndpoint(value, targets)) {
+      throw new Error(`请填写页面坐标或本页节点和连接边（${CONNECTOR_SIDES.join('/')}）。`)
+    }
+    patchProp(key, value)
+    connectorError.value = ''
+  } catch (error) {
+    connectorError.value = error instanceof SyntaxError ? '坐标或锚点格式有误，请使用有效的 JSON。' : error.message
+  }
+}
 const columnText = ref('')
 watch(() => [widget.value?.id, widget.value?.props.columns], () => { columnText.value = widget.value?.props.columns?.join(',') || '' }, { immediate: true, deep: true })
 

@@ -43,11 +43,18 @@ Required: Node.js, repository `src/utils/exportHtml.js`. Override the repo root 
   geometry, table row overflow (honouring `props.cellPadding`) and dangling actions;
   `--render` adds real `scrollHeight/clientHeight` overflows from headless Chrome.
   `text_overflow` reads the widget's own `style.padding`/`style.lineHeight`.
+  `--page` narrows both the static report and the probe; `--concurrency` (default 2)
+  parallelises page probes and `--timeout` is per page; a page whose probe fails lands
+  in `render.failures` instead of aborting the run.
 - `upsert` keeps the old coordinates when `x`/`y` are omitted; `add`/`upsert`/`move`/`resize`
-  report `clamped` + `final` when the canvas clamps them.
+  report `clamped` + `final` when the canvas clamps them. A widget larger than the page
+  keeps its requested coordinate on that axis (the box cannot slide), so `validate`
+  reports `out_of_bounds`; `--grow-page` (batch: `growPage`) grows the canvas to the
+  widget's bottom-right corner and reports `pageGrown`.
 - `widget batch` ops may each carry `page` (id or name); any op failure becomes a
   `DocumentError` shaped `ops[3]（upsert tbl_x）失败：…` (never a Python traceback).
-  `--prune PREFIX` removes widgets this batch did not touch; `--quiet` trims results.
+  `--prune PREFIX` removes widgets this batch did not touch; every successful result
+  carries `id`, and `--quiet` only drops the `widget` payload.
 - `project.theme` is exported as `:root{--fb-*}` CSS variables; widget `style` may use
   `var(--fb-primary)` and friends. Component tokens `buttonRadius/controlRadius/
   buttonHeight/controlHeight` cover button and control corners plus default heights;

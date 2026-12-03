@@ -1,5 +1,6 @@
 import { paginationState, styleInset, tableCellPadding, tableColumnWidths, tableHeaderHeight } from './editor.js'
 import { arrowGeometry } from './arrow.js'
+import { connectorGeometry } from './connector.js'
 import { hasIcon, renderIconSvg, resolveIconName } from './icons.js'
 import { PROJECT_SCRIPT_ID, stringifyProjectDocument } from './projectFile.js'
 import { styleToCssText } from './style.js'
@@ -138,7 +139,7 @@ export const INLINE_ICON_STYLE = {
 export function renderInlineIcon(name, style = '') {
   const icon = String(name || '').trim()
   if (!icon) return ''
-  return `<span class="w-inline-icon" aria-hidden="true" style="display:inline-flex;align-items:center;justify-content:center;width:1em;height:1em;flex:0 0 auto;${style}">${renderIconSvg(icon)}</span>`
+  return `<span class="w-inline-icon" aria-hidden="true" style="display:inline-flex;align-items:center;justify-content:center;width:1em;height:1em;flex:0 0 auto;${escapeAttr(style)}">${renderIconSvg(icon)}</span>`
 }
 
 // ---- 表格外观：variant 决定描边方式，其余 props 微调颜色/内边距/表头底色 ----
@@ -198,7 +199,7 @@ function renderFieldWidget(w, boxStyle, controlHtml, iconsHtml = '') {
   const hint = fieldHint(w.props || {})
   const root = `${boxStyle};overflow:${hint ? 'visible' : 'hidden'}`
   const hintHtml = hint
-    ? `<div class="w-field-hint" style="position:absolute;top:100%;left:0;margin-top:2px;font-size:11px;line-height:1.4;color:${hint.color};max-width:100%;white-space:pre-wrap;word-break:break-word;">${escapeHtml(hint.text)}</div>`
+    ? `<div class="w-field-hint" style="position:absolute;top:100%;left:0;margin-top:2px;font-size:11px;line-height:1.4;color:${escapeAttr(hint.color)};max-width:100%;white-space:pre-wrap;word-break:break-word;">${escapeHtml(hint.text)}</div>`
     : ''
   return `<div class="w-field" style="${root}">${iconsHtml}${controlHtml}${hintHtml}</div>`
 }
@@ -262,7 +263,15 @@ function withInteraction(html, widget) {
 
 export function renderArrowSvg(widget) {
   const { start, shaftEnd, strokeWidth, headPoints } = arrowGeometry(widget)
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%" viewBox="0 0 ${Math.max(33, widget.width)} ${Math.max(33, widget.height)}"><line x1="${start.x}" y1="${start.y}" x2="${shaftEnd.x}" y2="${shaftEnd.y}" stroke="currentColor" stroke-width="${strokeWidth}" stroke-linecap="round" /><polygon points="${headPoints}" fill="currentColor" /></svg>`
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%" style="display:block" aria-hidden="true" viewBox="0 0 ${Math.max(33, widget.width)} ${Math.max(33, widget.height)}"><line x1="${start.x}" y1="${start.y}" x2="${shaftEnd.x}" y2="${shaftEnd.y}" stroke="currentColor" stroke-width="${strokeWidth}" stroke-linecap="round" /><polygon points="${headPoints}" fill="currentColor" /></svg>`
+}
+
+export function renderConnectorSvg(geometry, interactive = false) {
+  const { x, y, width, height, strokeWidth, shaft, head, label } = geometry
+  const hit = interactive ? `<polyline points="${shaft}" fill="none" stroke="transparent" stroke-width="${Math.max(14, strokeWidth)}" style="pointer-events:stroke" />` : ''
+  const caption = label ? `<rect x="${label.x - x - label.width / 2}" y="${label.y - y - 10}" width="${label.width}" height="20" rx="4" fill="var(--fb-bg,#fff)"/><text x="${label.x - x}" y="${label.y - y}" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="600" fill="currentColor">${escapeHtml(label.text)}</text>` : ''
+  const semantics = label ? `role="img" aria-label="${escapeAttr(label.text)}"` : 'aria-hidden="true"'
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%" viewBox="0 0 ${width} ${height}" style="display:block" ${semantics}><polyline points="${shaft}" fill="none" stroke="currentColor" stroke-width="${strokeWidth}" stroke-linecap="round" stroke-linejoin="round"/><polygon points="${head}" fill="currentColor"/>${caption}${hit}</svg>`
 }
 
 /**
@@ -311,7 +320,7 @@ export function buildExportHtml(project, options = {}) {
       .join('')
   }
 
-  const renderWidget = (w) => {
+  const renderWidget = (w, geometry) => {
     // 几何与结构默认值在前，widget style 全量透传在后，保证 --style 永远覆盖默认。
     // boxStyle 只含几何/图层（表单控件的外层定位盒子要用），style 再拼上 widget style。
     const boxStyle = [
@@ -329,9 +338,9 @@ export function buildExportHtml(project, options = {}) {
     // 隐藏（弹层遮罩/面板）必须在硬编码的 display:inline-flex / flex 之后也生效：
     // 各控件模板会追加自己的 display，所以这里统一补一条 !important 的覆盖。
     const hidden = String(w.style?.display ?? '').trim().toLowerCase() === 'none'
-    const style = [...boxStyle, styleToCssText(w.style), hidden ? 'display:none !important' : '']
+    const style = escapeAttr([...boxStyle, styleToCssText(w.style), hidden ? 'display:none !important' : '']
       .filter(Boolean)
-      .join(';')
+      .join(';'))
     const box = boxStyle.join(';')
     const fieldBox = hidden ? `${box};display:none !important` : box
 
@@ -340,6 +349,8 @@ export function buildExportHtml(project, options = {}) {
     const props = w.props || {}
 
     switch (type) {
+      case 'connector':
+        return `<div class="w-connector" style="${style};pointer-events:none">${renderConnectorSvg(geometry)}</div>`
       case 'arrow':
         return `<div class="w-arrow" style="${style};color:${escapeAttr(w.style?.color || '#303133')}">${renderArrowSvg(w)}</div>`
       case 'icon':
@@ -355,12 +366,12 @@ export function buildExportHtml(project, options = {}) {
       case 'input': {
         // 表单态：error/success 只改边框色，disabled/readonly 另有灰底；提示文案绝对定位在框下方。
         const state = resolveFieldState(props)
-        const control = `<input class="w-input w-field-control" style="${fieldControlCss(w, state, fieldIconPadding(props))}" placeholder="${escapeAttr(props.placeholder || '请输入')}" value="${escapeAttr(props.value || '')}"${fieldDisabledAttr(props, state)}${fieldReadonlyAttr(props, state)} />`
+        const control = `<input class="w-input w-field-control" style="${escapeAttr(fieldControlCss(w, state, fieldIconPadding(props)))}" placeholder="${escapeAttr(props.placeholder || '请输入')}" value="${escapeAttr(props.value || '')}"${fieldDisabledAttr(props, state)}${fieldReadonlyAttr(props, state)} />`
         return renderFieldWidget(w, fieldBox, control, `${fieldIconHtml(props.icon, 'left')}${fieldIconHtml(props.suffixIcon, 'right')}`)
       }
       case 'textarea': {
         const state = resolveFieldState(props)
-        const control = `<textarea class="w-textarea w-field-control" style="${fieldControlCss(w, state)}" placeholder="${escapeAttr(props.placeholder || '请输入多行文本')}"${fieldDisabledAttr(props, state)}${fieldReadonlyAttr(props, state)}>${escapeHtml(props.value || '')}</textarea>`
+        const control = `<textarea class="w-textarea w-field-control" style="${escapeAttr(fieldControlCss(w, state))}" placeholder="${escapeAttr(props.placeholder || '请输入多行文本')}"${fieldDisabledAttr(props, state)}${fieldReadonlyAttr(props, state)}>${escapeHtml(props.value || '')}</textarea>`
         return renderFieldWidget(w, fieldBox, control)
       }
       case 'text': {
@@ -389,7 +400,7 @@ export function buildExportHtml(project, options = {}) {
         const optionsHtml = selectOptions
           .map((option, index) => `<option${index === selectedIndex ? ' selected' : ''}>${escapeHtml(option)}</option>`)
           .join('')
-        const control = `<select class="w-select w-field-control" style="${fieldControlCss(w, state, fieldIconPadding({ icon: props.icon }))}"${fieldDisabledAttr(props, state)}>${placeholderHtml}${optionsHtml}</select>`
+        const control = `<select class="w-select w-field-control" style="${escapeAttr(fieldControlCss(w, state, fieldIconPadding({ icon: props.icon })))}"${fieldDisabledAttr(props, state)}>${placeholderHtml}${optionsHtml}</select>`
         return renderFieldWidget(w, fieldBox, control, fieldIconHtml(props.icon, 'left'))
       }
       case 'checkbox':
@@ -415,7 +426,7 @@ export function buildExportHtml(project, options = {}) {
         // 空字符串表示“不要标题/内容”，所以用 ?? 而非 ||；默认外观全部前置于 style，允许覆盖。
         const cardTitle = props.title ?? '卡片标题'
         const cardContent = props.content ?? '卡片内容'
-        const titleHtml = cardTitle === '' ? '' : `<div style="font-weight:${w.style?.fontWeight ?? 600};margin-bottom:${cardContent === '' ? 0 : 8}px;">${escapeHtml(cardTitle)}</div>`
+        const titleHtml = cardTitle === '' ? '' : `<div style="font-weight:${escapeAttr(w.style?.fontWeight ?? 600)};margin-bottom:${cardContent === '' ? 0 : 8}px;">${escapeHtml(cardTitle)}</div>`
         const contentHtml = cardContent === '' ? '' : `<div style="color:#6b7280;font-size:13px;">${escapeHtml(cardContent)}</div>`
         return `<div class="w-card" style="background:#fff;border:1px solid #e5e7eb;border-radius:8px;padding:12px;box-shadow:0 1px 3px rgba(0,0,0,.06);${style}">${titleHtml}${contentHtml}</div>`
       }
@@ -434,7 +445,7 @@ export function buildExportHtml(project, options = {}) {
       case 'avatar':
         return `<div class="w-avatar" style="${style};border-radius:50%;background:#c0c4cc;color:#fff;display:flex;align-items:center;justify-content:center;font-size:14px;">${escapeHtml(w.props?.text || 'U')}</div>`
       case 'link':
-        return `<a class="w-link" href="${escapeAttr(w.props?.href || '#')}" style="${style};color:var(--fb-primary,#409eff);text-decoration:${w.style?.textDecoration || 'none'};display:flex;align-items:center;">${text || '链接'}</a>`
+        return `<a class="w-link" href="${escapeAttr(w.props?.href || '#')}" style="${style};color:var(--fb-primary,#409eff);text-decoration:${escapeAttr(w.style?.textDecoration || 'none')};display:flex;align-items:center;">${text || '链接'}</a>`
       case 'number':
         return `<input class="w-number w-input" type="number" style="${style}" value="${Number(props.value || 0)}" min="${Number(props.min ?? 0)}" max="${Number(props.max ?? 100)}" />`
       case 'slider':
@@ -453,7 +464,7 @@ export function buildExportHtml(project, options = {}) {
       case 'steps':
         return `<div class="w-steps" style="${style};display:flex;gap:12px;">${(props.items || []).map((item, i) => `<div style="flex:1;color:${i <= Number(props.active) ? '#409eff' : '#909399'}"><div style="border-bottom:2px solid currentColor;padding-bottom:8px;margin-bottom:8px;">${i + 1}</div>${escapeHtml(item)}</div>`).join('')}</div>`
       case 'container':
-        return `<div class="w-container" style="${style};background:${w.style?.background || '#fafafa'};border:1px dashed #d1d5db;border-radius:4px;"></div>`
+        return `<div class="w-container" style="${style};background:${escapeAttr(w.style?.background || '#fafafa')};border:1px dashed #d1d5db;border-radius:4px;"></div>`
       case 'html': {
         // 用户手写的 HTML 片段：与画布共用同一份净化规则，内联注入，所见即所得。
         // props.scope=true 时 <style> 选择器自动挂到本控件的 data-html-scope 上，多控件不互污染。
@@ -474,9 +485,16 @@ export function buildExportHtml(project, options = {}) {
 
   const pagesHtml = pages
     .map((page) => {
-      const widgets = [...(page.widgets || [])]
+      const pageWidgets = page.widgets || []
+      const widgetsById = new Map(pageWidgets.map(widget => [widget.id, widget]))
+      const widgets = [...pageWidgets]
         .sort((a, b) => (a.zIndex || 0) - (b.zIndex || 0))
-        .map((widget, index) => withInteraction(renderWidget({ ...widget, zIndex: index + 1 }), widget))
+        .map((widget, index) => {
+          const geometry = widget.type === 'connector' ? connectorGeometry(widget, widgetsById) : null
+          if (widget.type === 'connector' && !geometry) return ''
+          const box = geometry ? { x: geometry.x, y: geometry.y, width: geometry.width, height: geometry.height } : {}
+          return withInteraction(renderWidget({ ...widget, ...box, zIndex: index + 1 }, geometry), widget)
+        })
         .join('\n')
       // 当前页静态标为 active：没有脚本（截图 iframe、禁用 JS）时也能看到页面。
       return `<section class="page-panel${page.id === activePageId ? ' active' : ''}" id="page-${escapeAttr(page.id)}" data-page-id="${escapeAttr(page.id)}">
@@ -891,7 +909,7 @@ function renderTable(w, style) {
   const classes = ['export-table']
   if (variant !== 'bordered') classes.push(`v-${variant}`)
   if (w.props?.rowDivider === false) classes.push('row-divider-off')
-  const finalStyle = [tableCellVars(w.props), declaredStyle].filter(Boolean).join(';')
+  const finalStyle = [escapeAttr(tableCellVars(w.props)), declaredStyle].filter(Boolean).join(';')
   return `<div style="${finalStyle}"><table class="${classes.join(' ')}"><colgroup>${cols}</colgroup><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`
 }
 

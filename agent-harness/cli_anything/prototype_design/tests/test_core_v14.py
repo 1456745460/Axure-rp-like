@@ -170,13 +170,15 @@ def test_move_upsert_and_resize_report_clamped_and_final():
     assert moved_ok["clamped"] is False
     assert moved_ok["final"] == {"x": 200, "y": 220}
 
+    # 放大到比画布还宽：x 没有可夹空间，保持原位（不再被挤到 0），因此不算 clamped。
     pushed = resize_widget(project, widget["id"], int(page["width"]) * 2, 40, page_id=page["id"])
-    assert pushed["clamped"] is True
-    assert pushed["final"] == {"x": 0, "y": 220}
+    assert pushed["clamped"] is False
+    assert pushed["final"] == {"x": 200, "y": 220}
 
+    # 控件已经比画布宽：x 没有可夹空间，保留请求值（越界由 validate 报告），只有 y 被夹。
     upserted = upsert_widget(project, widget_defaults("button"), widget["id"], 10_000, 10_000, page_id=page["id"])
     assert upserted["clamped"] is True
-    assert upserted["final"]["x"] == 0
+    assert upserted["final"] == {"x": 10_000, "y": 860}
 
 
 # ---------------------------------------------------------------- prune / quiet / autoHeight

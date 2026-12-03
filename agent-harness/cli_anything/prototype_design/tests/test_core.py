@@ -84,14 +84,18 @@ def test_add_rename_switch_page():
     added = add_page(project, "列表")
     assert project["currentPageId"] == added["page"]["id"]
     assert added["page"]["name"] == "列表"
-    renamed = rename_page(project, added["page"]["id"], "订单列表")
+    renamed = rename_page(project, "列表", "订单列表")
     assert renamed["name"] == "订单列表"
     node = next(item for item in project["tree"] if item["pageId"] == added["page"]["id"])
     assert node["label"] == "订单列表"
     home_id = project["pages"][0]["id"]
-    switched = switch_page(project, home_id)
+    switched = switch_page(project, "首页")
     assert switched["current"] is True
     assert project["currentPageId"] == home_id
+    same_name_id = add_page(project, "首页")["page"]["id"]
+    with pytest.raises(DocumentError, match=f"名称不唯一.*{home_id}.*{same_name_id}"):
+        switch_page(project, "首页")
+    assert switch_page(project, home_id)["id"] == home_id
 
 
 def test_folder_and_move():
